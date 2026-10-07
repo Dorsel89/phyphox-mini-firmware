@@ -5,8 +5,7 @@ module (31 mm, coin cell) that streams its measurements via Bluetooth LE to the
 smartphone app [phyphox](https://phyphox.org). Built with Zephyr / nRF Connect SDK v3.0.2.
 
 The machine-readable description of the BLE interface is
-[`phyfob-interface.yaml`](phyfob-interface.yaml). If this README and the code
-disagree, the code in [`src/`](src/) is right.
+[`phyfob-interface.yaml`](phyfob-interface.yaml).
 
 ## Contents
 - [Hardware](#hardware)
