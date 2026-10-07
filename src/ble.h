@@ -35,6 +35,15 @@ void init_ble();
 
 void send_data(uint8_t ID, float* DATA,uint8_t LEN);
 
+/* For the datalog readout, which paces itself on packets actually sent:
+ * `sent` runs once a packet has left. Returns 0, -EAGAIN while no phyphox
+ * measurement runs, -ENOTCONN without a connection, -ENOMEM when no TX
+ * buffer is free (try again), or another error from bt_gatt_notify_cb(). */
+int send_datalog_packet(const void *data, uint16_t len, bt_gatt_complete_func_t sent);
+/* Largest notification payload all current connections accept (MTU - 3),
+ * 0 without a connection. */
+uint16_t ble_notify_max_len(void);
+
 /* Swaps the advertising payload to a BTHome v2 packet for a few seconds so
  * that receivers which never connect (Home Assistant and friends) pick up
  * the values. sensor_mask uses the DATALOG_SENSOR_* bits and decides which

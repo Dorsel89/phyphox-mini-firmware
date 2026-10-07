@@ -10,6 +10,9 @@
 #define DATALOG_CMD_DUMP   0x02
 #define DATALOG_CMD_ERASE  0x03
 #define DATALOG_CMD_BTHOME 0x04
+/* Bench test only (CONFIG_PHYFOB_DATALOG_TEST_FILL): fills the log with
+ * the given number of synthetic records. */
+#define DATALOG_CMD_TEST_FILL 0x7E
 
 #define DATALOG_SENSOR_CO2      0x01
 #define DATALOG_SENSOR_TEMP     0x02

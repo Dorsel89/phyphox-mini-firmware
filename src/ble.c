@@ -701,6 +701,45 @@ uint8_t phyfob_config_received(struct bt_conn *conn){
 	return 0;
 }
 
+static void min_mtu_cb(struct bt_conn *conn, void *data)
+{
+	uint16_t *mtu = data;
+	struct bt_conn_info info;
+
+	if (bt_conn_get_info(conn, &info) || info.state != BT_CONN_STATE_CONNECTED) {
+		return;
+	}
+	uint16_t m = bt_gatt_get_mtu(conn);
+	if (m < *mtu) {
+		*mtu = m;
+	}
+}
+
+uint16_t ble_notify_max_len(void)
+{
+	uint16_t mtu = UINT16_MAX;
+
+	bt_conn_foreach(BT_CONN_TYPE_LE, min_mtu_cb, &mtu);
+	return (mtu == UINT16_MAX || mtu < 3) ? 0 : mtu - 3;
+}
+
+int send_datalog_packet(const void *data, uint16_t len, bt_gatt_complete_func_t sent)
+{
+	if (!event_data.RUNNING) {
+		return -EAGAIN;
+	}
+	/* the stack copies data, func and user_data into its own buffer, so
+	 * the params may live on the stack */
+	struct bt_gatt_notify_params params = {
+		.uuid = &datalog_uuid.uuid,
+		.attr = &phyphox_gatt.attrs[0],
+		.data = data,
+		.len = len,
+		.func = sent,
+	};
+	return bt_gatt_notify_cb(NULL, &params);
+}
+
 extern void send_data(uint8_t ID, float* DATA,uint8_t LEN){
 
 	if(event_data.RUNNING){

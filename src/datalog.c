@@ -242,9 +242,103 @@ static void datalog_tick(struct k_work *work)
     bthome_publish(active_mask, co2, temperature, humidity, pressure);
 }
 
+#if defined(CONFIG_PHYFOB_DATALOG_TEST_FILL)
+/* Writes n synthetic records as if the logger had run for n intervals up to
+ * now, so the readout of a full log can be tested in seconds instead of
+ * hours of real logging. Values are made up but plausible and distinct. */
+static void datalog_test_fill(uint16_t n)
+{
+    if (active_mask == 0) {
+        printk("datalog: test fill needs an active session (start logging first)\r\n");
+        return;
+    }
+    uint32_t capacity = ring_size / DATALOG_SLOT_SIZE;
+    if (n > capacity) {
+        n = capacity;
+    }
+    uint32_t now = (uint32_t)(k_uptime_get() / 1000);
+    uint32_t step = active_interval_s ? active_interval_s : 1;
+    printk("datalog: test fill, %u records\r\n", n);
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t buf[DATALOG_SLOT_SIZE];
+        uint32_t back = (n - 1 - i) * step;
+        uint32_t ts = now > back ? now - back : 0;
+        float values[4] = {400.0f + (float)(i % 600), 20.0f + (float)(i % 50) / 10.0f,
+                           40.0f + (float)(i % 30), 1000.0f + (float)(i % 20) / 10.0f};
+        uint8_t pos = 0;
+        memcpy(&buf[pos], &ts, 4);
+        pos += 4;
+        for (int f = 0; f < 4; f++) {
+            if (active_mask & (1 << f)) {
+                memcpy(&buf[pos], &values[f], 4);
+                pos += 4;
+            }
+        }
+        if (write_offset % DATALOG_SECTOR_SIZE == 0) {
+            flash_area_erase(datalog_fa, write_offset, DATALOG_SECTOR_SIZE);
+        }
+        flash_area_write(datalog_fa, write_offset, buf, pos);
+        write_offset += DATALOG_SLOT_SIZE;
+        if (write_offset >= ring_size) {
+            write_offset = 0;
+        }
+    }
+    printk("datalog: test fill done, write_offset=%u\r\n", write_offset);
+}
+#endif
+
 static void timer_datalog_handler(struct k_timer *timer)
 {
     k_work_submit(&work_datalog);
+}
+
+/* The readout runs on its own work queue. It used to run right inside the
+ * GATT write callback of the dump command, i.e. in the Bluetooth RX thread,
+ * with a fixed 100 ms pause per packet: a full log took about 6 minutes,
+ * during which the stack processed nothing and the phone never got the write
+ * response - it dropped the link after the 30 s ATT timeout. The system work
+ * queue is no place for it either (small stack, the sensors run there).
+ *
+ * Pacing: at most DUMP_IN_FLIGHT packets are handed to the stack before one
+ * of them is reported sent, so the TX buffers never run dry and nothing is
+ * lost silently - a full buffer means waiting and sending the same packet
+ * again, not dropping it. */
+#define DUMP_STACK_SIZE 1280
+#define DUMP_IN_FLIGHT  4
+
+K_THREAD_STACK_DEFINE(dump_stack, DUMP_STACK_SIZE);
+static struct k_work_q dump_q;
+static struct k_work dump_work;
+static uint16_t dump_max_age;
+static struct k_sem dump_credits;
+
+static void dump_packet_sent(struct bt_conn *conn, void *user_data)
+{
+    k_sem_give(&dump_credits);
+}
+
+/* Sends one packet, waiting for a free buffer. false: give up - the link is
+ * gone, the measurement was stopped, or nothing was sent for 5 s. */
+static bool dump_send(const uint8_t *packet, uint16_t len)
+{
+    for (int tries = 0; tries < 250; tries++) {
+        if (k_sem_take(&dump_credits, K_SECONDS(5)) != 0) {
+            printk("datalog: dump stalled, no packet sent for 5 s\r\n");
+            return false;
+        }
+        int err = send_datalog_packet(packet, len, dump_packet_sent);
+        if (err == 0) {
+            return true;
+        }
+        k_sem_give(&dump_credits);
+        if (err != -ENOMEM) {
+            printk("datalog: dump aborted (%d)\r\n", err);
+            return false;
+        }
+        k_sleep(K_MSEC(20));
+    }
+    printk("datalog: dump aborted, no TX buffer for 5 s\r\n");
+    return false;
 }
 
 static void datalog_dump(uint16_t max_age_minutes)
@@ -279,12 +373,28 @@ static void datalog_dump(uint16_t max_age_minutes)
     printk("datalog: dumping up to %u records (wrapped=%d, record_size=%u, start_slot=%u, max_age=%u min)\r\n",
            count, wrapped, active_record_size, start_slot, max_age_minutes);
 
+    /* as many whole records per packet as the connection allows */
+    uint8_t packet[244];
+    uint16_t max_len = MIN(sizeof(packet), ble_notify_max_len());
+    uint16_t packet_max = (max_len / active_record_size) * active_record_size;
+    if (packet_max == 0) {
+        printk("datalog: dump needs a connection\r\n");
+        return;
+    }
+
+    /* a previous, aborted dump may have left credits behind */
+    k_sem_reset(&dump_credits);
+    for (int i = 0; i < DUMP_IN_FLIGHT; i++) {
+        k_sem_give(&dump_credits);
+    }
+
     dump_in_progress = true;
 
-    uint8_t packet[180];
     uint16_t packet_pos = 0;
     uint8_t record[DATALOG_SLOT_SIZE];
     uint32_t sent = 0;
+    bool aborted = false;
+    int64_t started = k_uptime_get();
 
     for (uint32_t i = 0; i < count; i++) {
         uint32_t slot = (start_slot + i) % total_slots;
@@ -312,20 +422,29 @@ static void datalog_dump(uint16_t max_age_minutes)
         int32_t rel_ts = (int32_t)raw_ts - (int32_t)global_timestamp;
         memcpy(record, &rel_ts, 4);
 
-        if (packet_pos + active_record_size > sizeof(packet)) {
-            send_data(SENSOR_DATALOG_ID, (float *)packet, packet_pos);
-            k_sleep(K_MSEC(100));
+        if (packet_pos + active_record_size > packet_max) {
+            if (!dump_send(packet, packet_pos)) {
+                aborted = true;
+                break;
+            }
             packet_pos = 0;
         }
         memcpy(&packet[packet_pos], record, active_record_size);
         packet_pos += active_record_size;
         sent++;
     }
-    if (packet_pos > 0) {
-        send_data(SENSOR_DATALOG_ID, (float *)packet, packet_pos);
+    if (!aborted && packet_pos > 0) {
+        aborted = !dump_send(packet, packet_pos);
     }
     dump_in_progress = false;
-    printk("datalog: dump complete, sent %u of %u records\r\n", sent, count);
+    printk("datalog: dump %s, %u of %u records in %u ms\r\n",
+           aborted ? "aborted" : "complete", sent, count,
+           (uint32_t)(k_uptime_get() - started));
+}
+
+static void dump_work_handler(struct k_work *work)
+{
+    datalog_dump(dump_max_age);
 }
 
 void datalog_get_state(struct datalog_state *state)
@@ -369,8 +488,22 @@ void datalog_configure(uint8_t cmd, uint8_t sensors_mask, uint16_t interval_s)
             /* Here, the "interval_s" parameter is reinterpreted as the
              * maximum age of records to send, in minutes (0 = no limit). */
             printk("DUMP DATALOGGING CMD, max_age=%u min\r\n", interval_s);
-            datalog_dump(interval_s);
+            if (ring_size == 0) {
+                break;          /* datalog never initialised */
+            }
+            if (k_work_busy_get(&dump_work)) {
+                printk("datalog: dump already running\r\n");
+                break;
+            }
+            /* hand over and return at once - see the comment above dump_stack */
+            dump_max_age = interval_s;
+            k_work_submit_to_queue(&dump_q, &dump_work);
             break;
+#if defined(CONFIG_PHYFOB_DATALOG_TEST_FILL)
+        case DATALOG_CMD_TEST_FILL:
+            datalog_test_fill(interval_s);
+            break;
+#endif
         case DATALOG_CMD_ERASE:
             printk("ERASE DATALOGGING CMD\r\n");
             datalog_erase();
@@ -416,6 +549,10 @@ bool init_datalog(void)
     active_running = false;
     active_bthome = false;
     k_work_init(&work_datalog, datalog_tick);
+    k_sem_init(&dump_credits, DUMP_IN_FLIGHT, DUMP_IN_FLIGHT);
+    k_work_queue_start(&dump_q, dump_stack, K_THREAD_STACK_SIZEOF(dump_stack),
+                       K_PRIO_PREEMPT(10), NULL);
+    k_work_init(&dump_work, dump_work_handler);
     k_timer_init(&timer_datalog, timer_datalog_handler, NULL);
 
     /* Stored timestamps are seconds since boot, so data from a previous
