@@ -17,7 +17,7 @@
 #   src/event.c          - run control
 #
 spec_version: 1
-firmware_version: "1.1.0"
+firmware_version: "1.1.3"
 
 device:
   product_name: "phyphox:mini"
@@ -509,9 +509,9 @@ control:
       properties: [read, write, notify]
       write:
         description: >
-          A command frame. The firmware only acts once byte 0 is written, so
-          write bytes 1..3 first and byte 0 last (a single 4-byte write also
-          works).
+          A command frame, written as a single 4-byte write (this is what
+          phyphox does). The firmware acts when byte 0 is written, so a client
+          that writes the bytes separately must write byte 0 last.
         fields:
           - name: command
             offset: 0
@@ -559,9 +559,12 @@ control:
       partition: datalog
       size_bytes: 1048576
       slot_size_bytes: 32
-      capacity_records: 32736
+      capacity_records: 32640   # 1 MB minus the 4 KB settings sector, 32-byte slots
       notes: >
         The ring buffer is erased on every boot; only the settings survive.
+        When full, the oldest records are overwritten. A dump only runs while
+        control.run is started and datalog.data is subscribed; otherwise it is
+        aborted silently. Logging pauses while a phone is connected.
         Timestamps stored in flash are seconds since boot and are converted to
         experiment-relative time at dump time.
 
@@ -617,8 +620,9 @@ control:
     service_uuid: "8d53dc1d-1db7-4cd3-868b-8a527460aa84"
     notes: >
       Standard mcumgr image upload. The image must be marked for test or
-      confirmed before it is applied; the firmware does not self-confirm, so an
-      image that is only tested reverts on the next reboot.
+      confirmed before it is applied (plain "smpmgr upgrade" does neither).
+      From 1.1.2 on the firmware confirms itself once advertising runs, so a
+      tested image stays; older firmware reverts a tested image on reboot.
 
 # ---------------------------------------------------------------------------
 # How to actually run a measurement
@@ -645,28 +649,16 @@ workflows:
     steps:
       - {action: connect,    target: device}
       - {action: write,      target: datalog.config,
-         note: "bytes 1..3 first (mask, interval), then byte 0 = 0x01"}
+         note: "one 4-byte write: 0x01, mask, interval (uint16le)"}
       - {action: disconnect, note: "logging only runs while no client is connected"}
       - {action: connect,    target: device, note: "later"}
       - {action: subscribe,  target: datalog.data}
       - {action: write,      target: control.run, value: 0x01}
       - {action: write,      target: datalog.config,
-         note: "bytes 2..3 = max age in minutes, then byte 0 = 0x02 (dump)"}
+         note: "one 4-byte write: 0x02, 0x00, max age in minutes (uint16le)"}
       - {action: receive,    target: datalog.data,
          note: "parse records using the mask read back from datalog.config"}
     pitfalls:
       - "Read datalog.config first to learn the mask actually in use - it may have been restored from flash rather than set this session."
       - "Starting with a different mask erases the existing log."
 
-# ---------------------------------------------------------------------------
-# Known deviations of README.md from the firmware, as of this spec version.
-# Listed so tooling built on the old README can be migrated deliberately.
-# ---------------------------------------------------------------------------
-readme_corrections:
-  - {topic: bmp581_uuids,        readme: "cddf1013 / cddf1014",                  firmware: "cddf1007 / cddf1008"}
-  - {topic: hdc1080_interval,    readme: "multiples of 10 ms, minimum 30 ms",    firmware: "multiples of 100 ms, minimum 300 ms"}
-  - {topic: stcc4_interval,      readme: "multiples of 1 s, minimum 1 s",        firmware: "multiples of 100 ms, minimum 100 ms"}
-  - {topic: stcc4_frame_size,    readme: "12 bytes",                             firmware: "8 bytes"}
-  - {topic: lsm6dsr_float_order, readme: "x, y, z, timestamp",                   firmware: "timestamp, x, y, z"}
-  - {topic: lsm6dsr_rate_0x07,   readme: "816 Hz",                               firmware: "833 Hz"}
-  - {topic: missing,             readme: "not documented",                       firmware: "run control, datalog, device settings, BTHome, battery and device information services"}
