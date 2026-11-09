@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hardware-Check</title>
+<style>
+ :root{--fg:#1d2126;--mut:#61696f;--line:#dfe3e7;--bg:#fff;--card:#f7f8fa;--field:#fff;
+      --ok:#2e7d46;--okbg:#e3f3e8;--warn:#9a6700;--warnbg:#fdf2d6;
+      --fail:#b42318;--failbg:#fde7e5;--nonebg:#eef0f2;--accent:#2f6fb2;--accentfg:#fff}
+ @media (prefers-color-scheme:dark){:root{--fg:#e3e6e9;--mut:#9aa3ab;--line:#33393f;
+      --bg:#16191c;--card:#1e2226;--field:#16191c;--ok:#6fcf8e;--okbg:#1d3326;--warn:#e7b949;
+      --warnbg:#382f14;--fail:#f28b82;--failbg:#3d1f1d;--nonebg:#262b30;--accent:#7fb0e6;
+      --accentfg:#0d1b2a}}
+ *{box-sizing:border-box}
+ body{margin:0 auto;padding:20px 16px 60px;max-width:1280px;color:var(--fg);background:var(--bg);
+      font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+ header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-bottom:16px}
+ h1{font-size:20px;margin:0}
+ h2{font-size:15px;margin:0 0 10px}
+ a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+ .links{margin-left:auto;display:flex;gap:14px;font-size:13px}
+ .pill{display:inline-flex;align-items:center;gap:7px;padding:3px 12px;border-radius:999px;
+      font-size:13px;font-weight:600;background:var(--nonebg);color:var(--mut)}
+ .pill::before{content:'';width:8px;height:8px;border-radius:50%;background:currentColor}
+ .pill.run{background:var(--okbg);color:var(--ok)} .pill.off{background:var(--failbg);color:var(--fail)}
+ .layout{display:grid;grid-template-columns:minmax(300px,380px) 1fr;gap:14px;align-items:start}
+ @media (max-width:860px){.layout{grid-template-columns:1fr}}
+ .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+ .stack{display:grid;gap:14px}
+ button{font:inherit;font-size:13px;font-weight:600;padding:7px 14px;border-radius:7px;cursor:pointer;
+      border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+ button:hover{border-color:var(--mut)} button:disabled{opacity:.5;cursor:default}
+ button.primary{background:var(--accent);border-color:var(--accent);color:var(--accentfg)}
+ button.danger{color:var(--fail);border-color:var(--fail)}
+ button.small{padding:3px 9px;font-size:12px;font-weight:500}
+ .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+ .full{width:100%}
+ input[type=text],input[type=number]{font:inherit;padding:6px 9px;border:1px solid var(--line);
+      border-radius:7px;background:var(--field);color:var(--fg);min-width:0}
+ input[type=number]{width:72px}
+ input[type=text]{flex:1}
+ label{display:flex;gap:8px;align-items:center}
+ .hint{color:var(--mut);font-size:12px;margin:4px 0 0}
+ hr{border:0;border-top:1px solid var(--line);margin:12px 0}
+ fieldset{border:1px solid var(--line);border-radius:8px;padding:8px 12px 10px;margin:10px 0 0}
+ legend{font-size:12px;color:var(--mut);padding:0 4px}
+ fieldset label{margin:6px 0}
+ .switch{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:12px}
+ .switch input{width:40px;height:22px;appearance:none;border-radius:999px;background:var(--line);
+      position:relative;cursor:pointer;flex:none;transition:background .15s}
+ .switch input::after{content:'';position:absolute;top:3px;left:3px;width:16px;height:16px;
+      border-radius:50%;background:var(--bg);transition:left .15s}
+ .switch input:checked{background:var(--ok)} .switch input:checked::after{left:21px}
+ .now b{font-size:15px} .phase{color:var(--mut)}
+ .queue{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+ .chip{font-size:12px;padding:1px 9px;border-radius:999px;background:var(--nonebg);color:var(--mut)}
+ #log{height:300px;overflow:auto;margin:0;padding:8px 10px;background:var(--bg);
+      border:1px solid var(--line);border-radius:7px;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;
+      white-space:pre-wrap;word-break:break-word}
+ #log .t{color:var(--mut)} #log .fail{color:var(--fail);font-weight:600} #log .warn{color:var(--warn)}
+ #log .ok{color:var(--ok)} #log .head{font-weight:700}
+ .counts{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--mut);margin-bottom:10px}
+ .counts b{color:var(--fg);font-variant-numeric:tabular-nums}
+ .filters{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+ .filters button{font-weight:500;padding:3px 11px;border-radius:999px}
+ .filters button.on{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+ .scroll{overflow-x:auto}
+ table{border-collapse:collapse;width:100%;font-size:13px}
+ th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+ th{font-weight:600;color:var(--mut);font-size:12px;white-space:nowrap}
+ td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+ td.c,th.c{text-align:center}
+ .mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;color:var(--mut)}
+ .badge{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+ .badge.PASS{color:var(--ok);background:var(--okbg)} .badge.WARN{color:var(--warn);background:var(--warnbg)}
+ .badge.FAIL{color:var(--fail);background:var(--failbg)} .badge.none{color:var(--mut);background:var(--nonebg)}
+ .mark{display:inline-block;width:22px;height:22px;line-height:22px;border-radius:5px;text-align:center;font-weight:700;font-size:12px}
+ .mark.PASS{color:var(--ok);background:var(--okbg)} .mark.WARN{color:var(--warn);background:var(--warnbg)}
+ .mark.FAIL{color:var(--fail);background:var(--failbg)} .mark.none{color:var(--mut)}
+ tr.main{cursor:pointer} tr.main:hover td{background:var(--card)}
+ tr.detail td{background:var(--card);font-size:12px;color:var(--mut);padding:6px 12px 10px 28px}
+ tr.detail li{margin:2px 0} tr.detail b{color:var(--fg)}
+ .note{font-size:11px;color:var(--mut)}
+ .acts{white-space:nowrap;text-align:right}
+ #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--fg);color:var(--bg);
+      padding:8px 16px;border-radius:8px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
+ #toast.show{opacity:1}
+ .empty{color:var(--mut);padding:16px 0;text-align:center}
+</style>
+</head><body>
+<header>
+  <h1>phyphox:mini Hardware-Check</h1>
+  <span id="pill" class="pill">verbinde …</span>
+  <nav class="links"><a href="/report" target="_blank">Report mit Histogrammen ↗</a>
+    <a href="/summary.csv">Tabelle als CSV</a></nav>
+</header>
+
+<div class="layout">
+  <div class="stack">
+    <section class="card">
+      <h2>Testen</h2>
+      <button id="btn-new" class="primary full">Neue Boards suchen und testen</button>
+      <label class="switch"><span><b>Dauerbetrieb</b><br><span class="hint">sucht immer wieder nach neuen Boards – zum Beispiel auf der Fensterbank</span></span>
+        <input type="checkbox" id="auto"></label>
+      <hr>
+      <div class="row"><input type="text" id="list" placeholder="A19, A20-A25, B03" aria-label="Boardliste">
+        <button id="btn-list">Suchen und testen</button></div>
+      <p class="hint">Bereiche mit Bindestrich. Diese Boards werden getestet, auch wenn sie schon getestet wurden.</p>
+      <hr>
+      <div class="row"><button id="btn-all">Alle in Reichweite testen</button>
+        <button id="btn-stop" class="danger">Stopp</button></div>
+    </section>
+
+    <section class="card" id="settings">
+      <h2>Einstellungen</h2>
+      <label><input type="checkbox" data-key="flash"> Flash-Speicher prüfen <span class="hint">(+25 s je Board)</span></label>
+      <label>Suchdauer <input type="number" data-key="scan_seconds" min="5" max="300" step="5"> s</label>
+      <fieldset><legend>CO₂-Kalibrierung</legend>
+        <label><input type="checkbox" data-key="cal_enabled"> kalibrieren, wenn die Temperatur passt:</label>
+        <label>zwischen <input type="number" data-key="cal_t_min" step="0.5"> und
+          <input type="number" data-key="cal_t_max" step="0.5"> °C</label>
+        <label>Referenz (Frischluft) <input type="number" data-key="cal_ref_ppm" min="380" max="2550" step="10"> ppm</label>
+        <label><input type="checkbox" data-key="cal_again"> auch schon kalibrierte Boards</label>
+        <label>im Dauerbetrieb alle <input type="number" data-key="cal_retry_min" min="1" step="1"> min neu prüfen</label>
+        <p class="hint">Vor den Sensortests misst der Test die Temperatur (HDC1080). Liegt sie im Bereich, misst der STCC4 30 s und stellt sich auf den Referenzwert ein – das verändert den Sensor dauerhaft. Danach testet er den schon kalibrierten Sensor. Das Board muss dabei an frischer Luft liegen. Schon getestete Boards prüft der Dauerbetrieb so lange neu, bis sie kalibriert sind.</p>
+      </fieldset>
+    </section>
+  </div>
+
+  <div class="stack">
+    <section class="card now">
+      <h2>Jetzt</h2>
+      <div id="now"><span class="phase">–</span></div>
+      <div id="queue" class="queue"></div>
+    </section>
+    <section class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px"><h2 style="margin:0">Protokoll</h2>
+        <label class="hint"><input type="checkbox" id="follow" checked> mitlaufen</label></div>
+      <pre id="log"></pre>
+    </section>
+  </div>
+</div>
+
+<section class="card" style="margin-top:14px">
+  <h2>Boards</h2>
+  <div class="counts" id="counts"></div>
+  <div class="row" style="justify-content:space-between;margin-bottom:10px">
+    <div class="filters" id="filters" style="margin:0">
+      <button data-f="all" class="on">alle</button><button data-f="fail">mit Fehlern</button>
+      <button data-f="warn">mit Warnungen</button><button data-f="untested">ungetestet</button>
+      <button data-f="uncal">nicht kalibriert</button></div>
+    <input type="text" id="search" placeholder="Board suchen" style="flex:0 1 180px" aria-label="Board suchen">
+  </div>
+  <div class="scroll"><table>
+    <thead><tr><th>Board</th><th>Ergebnis</th>
+      <th class="c" title="Gerät, Batterie, Funk">Gerät</th><th class="c">BMP</th><th class="c">HDC</th>
+      <th class="c">CO₂</th><th class="c">LSM</th><th class="c">Flash</th>
+      <th class="num">T °C</th><th class="num">rF %</th><th class="num">CO₂ ppm</th>
+      <th class="num" title="Signalstärke in dBm, nur zwischen gleich weit entfernten Boards vergleichbar">RSSI</th><th>kalibriert</th><th>zuletzt</th><th></th></tr></thead>
+    <tbody id="boards"></tbody>
+  </table></div>
+</section>
+<div id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const TESTS = [["hw-device","Gerät"],["hw-bmp581","BMP581"],["hw-hdc1080","HDC1080"],
+               ["hw-stcc4","STCC4"],["hw-lsm6dsr","LSM6DSR"],["hw-flash","Flash"]];
+const MARK = {PASS:"✓", WARN:"!", FAIL:"✗"};
+const STATUS = {PASS:"bestanden", WARN:"Warnungen", FAIL:"fehlerhaft"};
+let seq = 0, boot = "", version = -1, boards = [], filter = "all", open = new Set();
+let settingsLoaded = false, serverOffset = 0, current = null;
+
+function esc(s){ return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function num(v, d){ return v == null ? "–" : Number(v).toFixed(d); }
+function when(iso){
+  if (!iso) return "–";
+  const d = new Date(iso);
+  return d.toLocaleDateString("de-DE",{day:"2-digit",month:"2-digit"}) + " " +
+         d.toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});
+}
+function toast(msg){ const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("show"), 2600); }
+
+async function api(path, body){
+  const opt = body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"},
+                                         body: JSON.stringify(body)};
+  const r = await fetch(path, opt);
+  const data = await r.json();
+  return data;
+}
+async function act(path, body){
+  try { const r = await api(path, body); toast(r.message || (r.ok ? "ok" : "Fehler")); }
+  catch (e) { toast("Server nicht erreichbar"); }
+}
+
+// -- state polling ----------------------------------------------------------
+async function poll(){
+  try {
+    const s = await api(`/api/state?after=${seq}&boot=${boot}`);
+    if (s.boot !== boot) { $("#log").textContent = ""; boot = s.boot; }
+    serverOffset = s.now * 1000 - Date.now();
+    renderState(s);
+    appendLog(s.log);
+    seq = s.seq;
+    if (s.version !== version) { version = s.version; boards = await api("/api/boards"); renderBoards(); }
+  } catch (e) {
+    $("#pill").className = "pill off"; $("#pill").textContent = "Server nicht erreichbar";
+  }
+  setTimeout(poll, 1000);
+}
+
+function renderState(s){
+  const pill = $("#pill");
+  if (s.auto) { pill.className = "pill run"; pill.textContent = "Dauerbetrieb"; }
+  else if (s.busy) { pill.className = "pill run"; pill.textContent = "läuft"; }
+  else { pill.className = "pill"; pill.textContent = "bereit"; }
+  $("#auto").checked = s.auto;
+  current = s.current;
+  renderNow();
+  $("#queue").innerHTML = s.queue.length
+    ? `<span class="hint">danach:</span>` + s.queue.map(q => `<span class="chip">${esc(q)}</span>`).join("")
+    : "";
+  if (!settingsLoaded) {
+    for (const el of document.querySelectorAll("[data-key]")) {
+      const v = s.settings[el.dataset.key];
+      if (el.type === "checkbox") el.checked = !!v; else el.value = v;
+    }
+    settingsLoaded = true;
+  }
+}
+function renderNow(){
+  if (!current) { $("#now").innerHTML = `<span class="phase">nichts zu tun</span>`; return; }
+  const secs = Math.max(0, Math.round((Date.now() + serverOffset) / 1000 - current.started));
+  $("#now").innerHTML = `<b>${esc(current.label)}</b><br><span class="phase">${esc(current.phase)} · ${secs} s</span>`;
+}
+setInterval(renderNow, 1000);
+
+function appendLog(lines){
+  if (!lines.length) return;
+  const box = $("#log");
+  const html = lines.map(([, t, text]) => {
+    let cls = "";
+    if (text.startsWith("[FAIL]") || text.startsWith("Abbruch") || text.startsWith("Fehler")) cls = "fail";
+    else if (text.startsWith("[warn]")) cls = "warn";
+    else if (text.startsWith("[ ok ]")) cls = "ok";
+    else if (text.startsWith("##") || text.startsWith("==") || text.startsWith("---")) cls = "head";
+    return `<span class="t">${t}</span> <span class="${cls}">${esc(text)}</span>\n`;
+  }).join("");
+  box.insertAdjacentHTML("beforeend", html);
+  while (box.childNodes.length > 6000) box.removeChild(box.firstChild);
+  if ($("#follow").checked) box.scrollTop = box.scrollHeight;
+}
+
+// -- boards table -----------------------------------------------------------
+function visible(b){
+  const q = $("#search").value.trim().toLowerCase();
+  if (q && !(`${b.name || ""} ${b.id}`.toLowerCase().includes(q))) return false;
+  if (filter === "fail") return b.status === "FAIL";
+  if (filter === "warn") return b.status === "WARN";
+  if (filter === "untested") return !b.status;
+  if (filter === "uncal") return !!b.status && !(b.calibrated && b.calibrated.status !== "FAIL");
+  return true;
+}
+function renderBoards(){
+  const n = s => boards.filter(b => b.status === s).length;
+  const cal = boards.filter(b => b.calibrated && b.calibrated.status !== "FAIL").length;
+  $("#counts").innerHTML = `<span><b>${boards.length}</b> Boards</span><span><b>${n("PASS")}</b> bestanden</span>
+    <span><b>${n("WARN")}</b> mit Warnungen</span><span><b>${n("FAIL")}</b> fehlerhaft</span>
+    <span><b>${boards.filter(b => !b.status).length}</b> gesehen, ungetestet</span><span><b>${cal}</b> kalibriert</span>`;
+  const rows = boards.filter(visible).map(rowHtml).join("");
+  $("#boards").innerHTML = rows || `<tr><td colspan="15" class="empty">${boards.length ? "kein Board passt zum Filter" : "noch keine Boards – „Neue Boards suchen und testen“ drücken"}</td></tr>`;
+}
+function rowHtml(b){
+  const v = b.values || {};
+  const marks = TESTS.map(([t, label]) => {
+    const st = b.tests[t];
+    const probs = (b.problems[t] || []).join("\n");
+    return `<td class="c"><span class="mark ${st || "none"}" title="${esc(label + (st ? ": " + STATUS[st] : ": nicht getestet") + (probs ? "\n" + probs : ""))}">${st ? MARK[st] : "–"}</span></td>`;
+  }).join("");
+  const status = b.skipped ? `<span class="badge none">keine phyphox:mini-Firmware</span>`
+    : b.status ? `<span class="badge ${b.status}">${STATUS[b.status]}</span>`
+    : `<span class="badge none">ungetestet</span>`;
+  const c = b.calibrated;
+  const calText = c ? `<span class="badge ${c.status}" title="${esc(when(c.ts))}">${c.status === "FAIL" ? "fehlgeschlagen" : num(c.after, 0) + " ppm"}</span><br><span class="note">${when(c.ts)}</span>` : "–";
+  const rssi = v["device.rssi_dbm"] ?? b.rssi_scan;
+  const note = b.note ? `<br><span class="note">${esc(b.note.text)}</span>` : "";
+  const isOpen = open.has(b.id);
+  const probs = TESTS.concat([["hw-co2cal","Kalibrierung"]]).flatMap(([t, label]) =>
+    (b.problems[t] || []).map(p => `<li><b>${esc(label)}</b>: ${esc(p)}</li>`)).join("");
+  const detail = isOpen ? `<tr class="detail"><td colspan="15">
+      <span class="mono">${esc(b.id)}</span> · Firmware ${esc(b.firmware || "–")}
+      ${probs ? `<ul>${probs}</ul>` : `<p>keine Fehler oder Warnungen</p>`}</td></tr>` : "";
+  return `<tr class="main" data-id="${esc(b.id)}">
+    <td><b>${esc(b.name || "?")}</b>${note}</td><td>${status}</td>${marks}
+    <td class="num">${num(v["hdc.temperature_mean"], 1)}</td><td class="num">${num(v["hdc.humidity_mean"], 0)}</td>
+    <td class="num">${num(v["stcc4.co2_mean_ppm"], 0)}</td>
+    <td class="num">${rssi == null ? "–" : rssi}</td><td>${calText}</td><td>${when(b.last)}</td>
+    <td class="acts"><button class="small" data-act="full">${b.status ? "erneut testen" : "testen"}</button>
+      <button class="small" data-act="cal">kalibrieren</button></td></tr>${detail}`;
+}
+
+$("#boards").addEventListener("click", e => {
+  const tr = e.target.closest("tr.main");
+  if (!tr) return;
+  const b = boards.find(x => x.id === tr.dataset.id);
+  const btn = e.target.closest("button");
+  if (btn) {
+    e.stopPropagation();
+    if (btn.dataset.act === "cal" && !confirm(`CO₂-Sensor von ${b.name} jetzt auf ${$("[data-key=cal_ref_ppm]").value} ppm kalibrieren?\n\nDie Temperaturbedingung wird dabei nicht geprüft. Das Board muss an frischer Luft liegen; die Kalibrierung verändert den Sensor dauerhaft.`)) return;
+    act("/api/board", {address: b.id, name: b.name, mode: btn.dataset.act, force: btn.dataset.act === "cal"});
+    return;
+  }
+  open.has(b.id) ? open.delete(b.id) : open.add(b.id);
+  renderBoards();
+});
+$("#filters").addEventListener("click", e => {
+  const btn = e.target.closest("button"); if (!btn) return;
+  filter = btn.dataset.f;
+  for (const x of document.querySelectorAll("#filters button")) x.classList.toggle("on", x === btn);
+  renderBoards();
+});
+$("#search").addEventListener("input", renderBoards);
+
+// -- controls ---------------------------------------------------------------
+$("#btn-new").onclick = () => act("/api/scan", {mode: "untested"});
+$("#btn-all").onclick = () => act("/api/scan", {mode: "all"});
+$("#btn-list").onclick = () => act("/api/scan", {mode: "list", names: $("#list").value});
+$("#list").addEventListener("keydown", e => { if (e.key === "Enter") $("#btn-list").click(); });
+$("#btn-stop").onclick = () => act("/api/stop", {});
+$("#auto").onchange = e => act("/api/auto", {on: e.target.checked});
+for (const el of document.querySelectorAll("[data-key]")) {
+  el.addEventListener("change", () => {
+    const data = {};
+    for (const x of document.querySelectorAll("[data-key]"))
+      data[x.dataset.key] = x.type === "checkbox" ? x.checked : Number(x.value);
+    act("/api/settings", data);
+  });
+}
+poll();
+</script>
+</body></html>

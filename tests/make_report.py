@@ -39,9 +39,13 @@ GROUP_TITLES = {
     "stcc4": "STCC4 - CO2",
     "datalog": "Datenaufzeichnung",
     "device": "Geraet",
+    "flash": "Flash-Speicher (Datenlogger)",
 }
 # order of the test columns; tests not listed here are appended
-TEST_ORDER = ["device-info", "bmp581", "hdc1080", "stcc4", "lsm6dsr", "datalog"]
+TEST_ORDER = ["device-info", "bmp581", "hdc1080", "stcc4", "lsm6dsr", "datalog",
+              # hwcheck.py
+              "hw-device", "hw-bmp581", "hw-hdc1080", "hw-stcc4", "hw-lsm6dsr",
+              "hw-flash", "hw-co2cal"]
 STATUS_TEXT = {"PASS": "bestanden", "WARN": "Warnungen", "FAIL": "fehlgeschlagen",
                None: "nicht getestet"}
 VERDICT_TEXT = {"PASS": "ok", "FAIL": "fehl", "WARN": "warn", "SKIP": "skip",
@@ -587,7 +591,7 @@ def board_view(b, history, labels, units, colour, tests):
     return "\n".join(parts)
 
 
-def build_html(boards, history, labels, units, store_path):
+def build_html(boards, history, labels, units, store_path, title=None):
     order = sorted(boards.values(), key=lambda b: (b["name"] or b["id"]))
     colours = {b["id"]: PALETTE[i % len(PALETTE)] for i, b in enumerate(order)}
     tests = all_tests(boards)
@@ -602,6 +606,7 @@ def build_html(boards, history, labels, units, store_path):
     body = ["".join(nav), overview(order, boards, labels, units, colours, tests)]
     body += [board_view(b, history, labels, units, colours[b["id"]], tests) for b in order]
     return (TEMPLATE.replace("{{BODY}}", "\n".join(body))
+            .replace("{{TITLE}}", esc(title or "phyphox:mini Testergebnisse"))
             .replace("{{GENERATED}}", datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
             .replace("{{SOURCE}}", esc(os.path.basename(store_path))))
 
@@ -609,7 +614,7 @@ def build_html(boards, history, labels, units, store_path):
 TEMPLATE = """<!doctype html>
 <html lang="de"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>phyphox:mini Testergebnisse</title>
+<title>{{TITLE}}</title>
 <style>
  :root{--fg:#1d2126;--mut:#61696f;--line:#dfe3e7;--bg:#fff;--card:#f7f8fa;
       --ok:#2e7d46;--okbg:#e3f3e8;--warn:#9a6700;--warnbg:#fdf2d6;
@@ -704,7 +709,7 @@ TEMPLATE = """<!doctype html>
 </style>
 <noscript><style>.view{display:block} nav{display:none}</style></noscript>
 </head><body>
-<h1>phyphox:mini Testergebnisse</h1>
+<h1>{{TITLE}}</h1>
 <p class="sub">erzeugt am {{GENERATED}} aus <code>{{SOURCE}}</code></p>
 {{BODY}}
 <script>
@@ -724,7 +729,7 @@ TEMPLATE = """<!doctype html>
 """
 
 
-def write_report(store_path=store.DEFAULT_PATH, out=None):
+def write_report(store_path=store.DEFAULT_PATH, out=None, title=None):
     """Build the HTML page from the store. Returns its path, or None if
     there is nothing to show."""
     records = store.load(store_path)
@@ -739,7 +744,7 @@ def write_report(store_path=store.DEFAULT_PATH, out=None):
     out = out or os.path.join(os.path.dirname(store_path) or ".", "report.html")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
-        f.write(build_html(boards, history, labels, units, store_path))
+        f.write(build_html(boards, history, labels, units, store_path, title))
     failed = sorted(b["name"] or b["id"] for b in boards.values() if b["status"] == "FAIL")
     print(f"{len(records)} Datensaetze, {len(boards)} Boards, "
           f"{len(history)} Messgroessen -> {out}")

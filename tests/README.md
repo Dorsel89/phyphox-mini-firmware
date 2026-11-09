@@ -107,6 +107,91 @@ bewusst fehl und erklären im Detailtext, was los ist:
   groß. Nur 16 g rechnet dort korrekt.
 - Der Sensortakt weicht systematisch von der Nennrate ab, gemessen rund 8 %.
 
+## Hardware-Schnelltest für viele Boards (`hwcheck.py`)
+
+Die Suite oben prüft die **Firmware** (Filter, Raten, Formate). Für neu gelötete
+Boards reicht eine kürzere Frage: Funktioniert die **Hardware**? `hwcheck.py`
+misst jedes Board einmal mit fester Konfiguration, etwa 30 s ohne und 55 s mit
+Flash-Test (bei einem Board mit langem Datenlog länger, weil die Firmware für den
+Abruf den ganzen Ring liest).
+
+| Test | Was | Woran ein Hardwarefehler auffällt |
+|---|---|---|
+| `hw-device` | Name, MTU, alle Characteristics, Firmware, RSSI | fehlende Dienste, schwaches Funksignal im Vergleich |
+| `hw-bmp581`, `hw-hdc1080`, `hw-stcc4` | alle drei **gleichzeitig** 8 s: BMP 1×/ohne Filter (~480 Hz), HDC alle 300 ms, STCC4 jede Sekunde | keine Daten, −40 °C, eingefrorene Werte, Rauschen, HDC- und BMP-Temperatur passen nicht zusammen |
+| `hw-lsm6dsr` | Beschleunigung **und** Drehrate je 3332 Hz, int16, 4 s bei 15 ms Verbindungsintervall | Lücken oder falsche Rate (Bus, Interrupt-Leitung), Achse konstant oder am Anschlag, Betrag ≠ 1 g, Gyro-Nullpunkt |
+| `hw-flash` | 10 s Datalog ohne Verbindung (1-s-Intervall), dann Abruf der letzten Minute | externer SPI-Flash liefert keine Datensätze – derselbe Chip enthält den FOTA-Update-Slot |
+| `hw-co2cal` | nur wenn eingeschaltet und die Bedingung erfüllt ist, **vor** den Sensortests: Forced Recalibration des STCC4, danach Kontrollmessung | CO₂ liegt danach nicht beim Referenzwert |
+
+Reihenfolge je Board: Gerät → (Vormessung, Kalibrierung) → BMP/HDC/STCC4 → LSM → Flash.
+Der STCC4-Test sieht so schon den kalibrierten Sensor und warnt nicht mehr über
+einen zu niedrigen Wert.
+
+Der Flash-Test behält die Sensormaske eines Boards (eine neue Maske würde das Log
+löschen) und stellt die vorgefundene Konfiguration wieder her. Bei Boards ohne
+Maske (neu) bleibt danach Maske „alle“, Aufzeichnung aus.
+
+Das Board muss während des LSM-Tests ruhig liegen. Die Messwerte (Rauschen bei
+3332 Hz: ~2,3 mg, ~0,5 °/s) sind nicht mit der Referenzmessung von
+`test_lsm6dsr.py` (104 Hz) vergleichbar – deshalb eine eigene Sammeldatei.
+
+```bash
+python hwcheck.py --board A19
+python hwcheck.py --boards "A19, A20-A25, B03"
+python hwcheck.py --all --untested                  # nur Boards, die noch nie geprüft wurden
+python hwcheck.py --all --calibrate-if 10,12        # CO2 kalibrieren, wenn 10..12 °C
+python hwcheck.py --all --calibrate-if=-5,2         # negative Werte nur mit "="
+python hwcheck.py --all --no-flash                  # ohne Flash-Test, ~30 s je Board
+python hwcheck.py --report                          # nur Report und CSV neu erzeugen
+```
+
+Ergebnisse:
+
+- `results/hwcheck.jsonl` – Sammeldatei im selben Format wie `measurements.jsonl`
+  (eine Zeile je Test und Board, nur angehängt), mit Einzelprüfungen und Rohdaten
+- `results/hwcheck_report.html` – Report mit Histogrammen über alle Boards
+  (erzeugt mit `make_report.py`)
+- `results/hwcheck_summary.csv` – eine Zeile je Board, Semikolon und Dezimalkomma
+  für ein deutsches Excel
+
+### Steuerung über den Browser (`hwcheck_server.py`)
+
+```bash
+python hwcheck_server.py          # öffnet http://127.0.0.1:8765/
+```
+
+Die Seite läuft nur lokal (127.0.0.1) und bietet:
+
+- **Neue Boards suchen und testen** – sucht (Standard 30 s) und testet jedes Board,
+  das noch nicht in `hwcheck.jsonl` steht
+- **Dauerbetrieb** – wiederholt das immer wieder: neue Boards einfach auf die
+  Fensterbank legen, jedes wird einmal getestet
+- **Boardliste** (`A19, A20-A25, B03`) – sucht genau diese und testet sie, auch
+  wenn sie schon getestet wurden
+- **Alle in Reichweite testen**, **Stopp**
+- Tabelle aller Boards mit Zeichen je Sensor (Fehlertext als Tooltip, Klick auf die
+  Zeile zeigt alle Probleme), Filter (Fehler, ungetestet, nicht kalibriert) und je
+  Board **erneut testen** und **kalibrieren** (Letzteres ohne Temperaturbedingung,
+  mit Rückfrage)
+- Protokoll in Echtzeit, Links zu Report und CSV
+
+**CO₂-Kalibrierung mit Bedingung:** Ist „kalibrieren, wenn die Temperatur passt“
+eingeschaltet, misst jeder Test zuerst 6 s lang Temperatur (HDC1080, ersatzweise
+BMP581) und CO₂. Liegt die Temperatur im Bereich (z. B. 10–12 °C – das Board liegt
+also wirklich draußen bzw. am offenen Fenster) und liefert der STCC4 überhaupt
+Werte, schreibt der Test `0x02, Referenz/10` auf `cddf100c`: der STCC4 misst
+30 s und stellt sich auf den Referenzwert ein (Standard 420 ppm). Danach wird
+kontrolliert, ob er ihn auch anzeigt (±75 ppm), und erst dann laufen die
+Sensortests. Im Dauerbetrieb prüft der Server bereits getestete, aber noch nicht
+kalibrierte Boards alle 10 min erneut, bis die Bedingung erfüllt ist; nach einer
+solchen Kalibrierung wiederholt er den BMP/HDC/STCC4-Test, damit der STCC4-Eintrag
+den kalibrierten Stand zeigt. Kalibrierte Boards werden nicht noch einmal kalibriert,
+außer „auch schon kalibrierte Boards“ ist angehakt. Die Einstellungen stehen in
+`results/hwcheck_settings.json`.
+
+Das Ergebnis der Forced Recalibration selbst meldet die Firmware nur per `printk`,
+nicht über BLE – deshalb die Kontrollmessung.
+
 ## Die Messwert-Sammeldatei
 
 `results/measurements.jsonl`, eine Zeile je Test und Durchlauf, nur angehängt,
@@ -180,6 +265,8 @@ tests/
     runner.py     Rahmen, damit jedes Skript auch allein läuft
   test_*.py       je ein Sensor
   run_all.py      alles in einer Verbindung, ein gemeinsamer run_id
+  hwcheck.py      Hardware-Schnelltest, eigene Sammeldatei hwcheck.jsonl
+  hwcheck_server.py, hwcheck_ui.html   Steuerseite im Browser
   make_report.py  HTML-Auswertung
   results/        Messwerte und erzeugter Report
 ```
