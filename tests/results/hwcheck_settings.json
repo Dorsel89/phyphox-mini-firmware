@@ -1,5 +1,5 @@
 {
-  "flash": true,
+  "flash": false,
   "cal_enabled": false,
   "cal_t_min": 4.0,
   "cal_t_max": 22.0,

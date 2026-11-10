@@ -1,0 +1,7 @@
+menu "phyphox:mini out-of-tree drivers"
+
+if SENSOR
+rsource "sensor/Kconfig"
+endif
+
+endmenu

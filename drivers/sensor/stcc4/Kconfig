@@ -1,0 +1,21 @@
+# Sensirion STCC4 CO2 sensor
+
+# SPDX-License-Identifier: Apache-2.0
+
+config STCC4_PHYFOB
+	bool "STCC4 CO2 sensor (driver with sleep, recalibration, compensation)"
+	default y
+	depends on DT_HAS_SENSIRION_STCC4_ENABLED
+	depends on !STCC4
+	select I2C
+	select CRC
+	help
+	  Driver for the Sensirion STCC4 CO2 sensor (I2C) that can change
+	  between sleep, idle and continuous mode at run time, take single
+	  shots, pass on temperature/humidity for compensation and run a forced
+	  recalibration (see include/drivers/sensor/stcc4.h).
+
+	  Zephyr has a driver of its own for the same devicetree compatible
+	  (CONFIG_STCC4). It offers none of the above and only one fixed
+	  measurement mode, so it has to be switched off (CONFIG_STCC4=n) for
+	  this one to be built.

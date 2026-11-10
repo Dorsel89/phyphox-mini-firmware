@@ -1,0 +1,1 @@
+# The event bus has no options of its own; it needs CONFIG_ZBUS (prj.conf).

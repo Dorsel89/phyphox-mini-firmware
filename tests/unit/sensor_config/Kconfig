@@ -1,0 +1,4 @@
+# Symbols of the sensor common code come from the firmware itself.
+rsource "../../../app/src/sensors/Kconfig"
+
+source "Kconfig.zephyr"

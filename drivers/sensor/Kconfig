@@ -1,0 +1,2 @@
+# One line per out-of-tree sensor driver
+rsource "stcc4/Kconfig"

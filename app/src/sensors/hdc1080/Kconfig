@@ -1,0 +1,4 @@
+config PHYFOB_SENSOR_HDC1080
+	bool "HDC1080 temperature and humidity sensor"
+	default y
+	depends on DT_HAS_TI_HDC_ENABLED

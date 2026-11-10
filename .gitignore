@@ -1,4 +1,12 @@
 build*/
 debugging*/
 .claude/settings.json
-__pycache__*/
+__pycache__/
+*.pyc
+tools/power/results/
+twister-out*/
+# build logs written next to the build folders
+build_*.log
+build_ut_results.txt
+# MkDocs / Doxygen output
+site/

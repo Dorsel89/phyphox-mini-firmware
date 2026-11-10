@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+
+CONFIG_ARM_MPU=y
+CONFIG_HW_STACK_PROTECTION=y
+
+CONFIG_GPIO=y
+CONFIG_PINCTRL=y
+
+# The board has no UART connector; debug output goes over RTT (see
+# app/overlays/debug.conf).
+CONFIG_SERIAL=n
+CONFIG_CONSOLE=n

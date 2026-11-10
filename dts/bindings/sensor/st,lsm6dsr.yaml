@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  STMicroelectronics LSM6DSR 6-axis IMU on SPI.
+
+  There is no Zephyr sensor driver behind this binding. The firmware module
+  app/src/sensors/lsm6dsr talks to the chip directly through the ST register
+  library (hal_st, "stmemsc"), because it streams raw FIFO frames at up to
+  6.6 kHz - see the decision log in the v2 plan.
+
+compatible: "st,lsm6dsr"
+
+include: [spi-device.yaml]
+
+properties:
+  irq-gpios:
+    type: phandle-array
+    required: true
+    description: |
+      INT1 pin. The firmware routes the FIFO watermark interrupt to it
+      (push-pull, active high).

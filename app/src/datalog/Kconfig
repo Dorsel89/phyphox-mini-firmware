@@ -1,0 +1,33 @@
+menu "Datalogger"
+
+config PHYFOB_DATALOG_INIT_PRIORITY
+	int "Init priority of the datalogger"
+	default 60
+	help
+	  After the settings (the logger configuration is one of them) and
+	  after the sensor work queue.
+
+config PHYFOB_DATALOG_STACK_SIZE
+	int "Stack size of the datalog work queue"
+	default 2048
+
+config PHYFOB_DATALOG_PRIORITY
+	int "Thread priority of the datalog work queue"
+	default 10
+	help
+	  Less urgent than the sensor work queue: a readout must not delay
+	  live data.
+
+config PHYFOB_DATALOG_TEST_FILL
+	bool "Datalog test command 0x7E: fill the log with synthetic records"
+	help
+	  Adds datalog command 0x7E, which writes the requested number of
+	  made-up records into the log within seconds. Only meant for testing
+	  the readout of a full log on the bench (overlays/datalog_test.conf).
+	  Never enable it in a release build.
+
+module = PHYFOB_DATALOG
+module-str = phyphox:mini datalogger
+source "subsys/logging/Kconfig.template.log_config"
+
+endmenu

@@ -1,0 +1,30 @@
+# west manifest of the phyphox:mini firmware (T2 topology: this repository is
+# the manifest repository, the nRF Connect SDK is imported from it).
+#
+#   mkdir phyphox-mini-ws && cd phyphox-mini-ws
+#   git clone -b v2 https://github.com/Dorsel89/phyphox-mini-firmware
+#   west init -l phyphox-mini-firmware
+#   west update
+#   west build -b phyfob/nrf52832 --sysbuild phyphox-mini-firmware/app
+#
+# Do NOT run "west init" inside a cloud-synced folder: "west update" puts
+# several GB of SDK sources next to the repository. For a checkout that lives
+# in such a folder use an installed SDK instead, see tools/env.sh.
+manifest:
+  version: "0.13"
+
+  remotes:
+    - name: nrfconnect
+      url-base: https://github.com/nrfconnect
+
+  projects:
+    - name: nrf
+      repo-path: sdk-nrf
+      remote: nrfconnect
+      # Pinned on purpose. v3.4.x is the long-term-support line of the nRF
+      # Connect SDK and the last one that supports the nRF52 series.
+      revision: v3.4.2
+      import: true
+
+  self:
+    path: phyphox-mini-firmware

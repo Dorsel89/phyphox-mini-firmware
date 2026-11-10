@@ -1,0 +1,231 @@
+/*
+ * phyphox:mini ("phyfob") - nRF52832 sensor key fob
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/dts-v1/;
+#include <nordic/nrf52832_qfaa.dtsi>
+#include <zephyr/dt-bindings/sensor/bmp581.h>
+#include <zephyr/dt-bindings/sensor/stcc4.h>
+#include "phyfob-pinctrl.dtsi"
+
+/ {
+	model = "phyphox:mini";
+	compatible = "phyphox,phyfob";
+
+	chosen {
+		zephyr,sram = &sram0;
+		zephyr,flash = &flash0;
+		zephyr,code-partition = &slot0_partition;
+	};
+
+	aliases {
+		/* The firmware modules look their devices up through these. */
+		pressure-sensor = &bmp581;
+		imu = &lsm6dsr;
+		humidity-sensor = &hdc1080;
+		co2-sensor = &stcc4;
+		ext-flash = &ext_flash;
+	};
+
+	/* Coin cell voltage: the SAADC measures VDD directly, no divider. */
+	zephyr,user {
+		io-channels = <&adc 0>;
+	};
+};
+
+/* The DC/DC converter is populated (inductors on the PCB). */
+&reg {
+	regulator-initial-mode = <NRF5X_REG_MODE_DCDC>;
+};
+
+/* P0.09/P0.10 carry the flash SPI, so they must not act as NFC antenna. */
+&uicr {
+	nfct-pins-as-gpios;
+};
+
+&gpiote {
+	status = "okay";
+};
+
+&gpio0 {
+	status = "okay";
+	/*
+	 * Detect edges with the pin SENSE mechanism instead of GPIOTE input
+	 * channels: those keep the high frequency clock requested and cost
+	 * several µA per pin, SENSE costs next to nothing.
+	 */
+	sense-edge-mask = <0xffffffff>;
+};
+
+&adc {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	channel@0 {
+		reg = <0>;
+		zephyr,gain = "ADC_GAIN_1_6";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 10)>;
+		zephyr,input-positive = <NRF_SAADC_VDD>;
+		zephyr,resolution = <12>;
+	};
+};
+
+&i2c0 {
+	compatible = "nordic,nrf-twim";
+	status = "okay";
+	/* powered down whenever no transfer is running */
+	zephyr,pm-device-runtime-auto;
+	pinctrl-0 = <&i2c0_default>;
+	pinctrl-1 = <&i2c0_sleep>;
+	pinctrl-names = "default", "sleep";
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+
+	hdc1080: hdc1080@40 {
+		compatible = "ti,hdc";
+		reg = <0x40>;
+		/*
+		 * The sensor needs up to 15 ms after power-up before it
+		 * answers. The driver would probe it earlier than that, so
+		 * the firmware initialises it itself (device_init()).
+		 */
+		zephyr,deferred-init;
+	};
+
+	bmp581: bmp581@46 {
+		compatible = "bosch,bmp581";
+		reg = <0x46>;
+		/* The driver switches the pin to push-pull, active high. */
+		int-gpios = <&gpio0 17 GPIO_ACTIVE_HIGH>;
+		power-mode = <BMP581_DT_MODE_FORCED>;
+		press-osr = <BMP581_DT_OVERSAMPLING_16X>;
+		temp-osr = <BMP581_DT_OVERSAMPLING_1X>;
+		press-iir = <BMP581_DT_IIR_FILTER_BYPASS>;
+	};
+
+	stcc4: stcc4@64 {
+		compatible = "sensirion,stcc4";
+		reg = <0x64>;
+		/*
+		 * Required by the binding. The firmware uses its own driver
+		 * (drivers/sensor/stcc4), which switches modes at run time.
+		 */
+		measurement-mode = <STCC4_DT_MODE_SINGLE_SHOT>;
+		/*
+		 * Bringing the sensor into a defined state takes more than a
+		 * second. The firmware does that from its sensor work queue
+		 * (device_init()) instead of holding up the boot.
+		 */
+		zephyr,deferred-init;
+	};
+};
+
+&spi1 {
+	compatible = "nordic,nrf-spim";
+	status = "okay";
+	/* powered down whenever no transfer is running */
+	zephyr,pm-device-runtime-auto;
+	pinctrl-0 = <&spi1_default>;
+	pinctrl-1 = <&spi1_sleep>;
+	pinctrl-names = "default", "sleep";
+	cs-gpios = <&gpio0 15 GPIO_ACTIVE_LOW>;
+
+	lsm6dsr: lsm6dsr@0 {
+		compatible = "st,lsm6dsr";
+		reg = <0>;
+		spi-max-frequency = <8000000>;
+		irq-gpios = <&gpio0 11 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&spi2 {
+	compatible = "nordic,nrf-spim";
+	status = "okay";
+	/* powered down whenever no transfer is running */
+	zephyr,pm-device-runtime-auto;
+	pinctrl-0 = <&spi2_default>;
+	pinctrl-1 = <&spi2_sleep>;
+	pinctrl-names = "default", "sleep";
+	cs-gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
+
+	/*
+	 * 2 MB SPI NOR flash. Boards carry either an AT25FF161A (1f 46 08) or
+	 * an MX25R1635F (c2 28 15). The firmware reads the flash parameters at
+	 * run time (CONFIG_SPI_NOR_SFDP_RUNTIME), which also skips the
+	 * comparison with the ID given here.
+	 */
+	ext_flash: flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <8000000>;
+		jedec-id = [1f 46 08];
+		size = <0x1000000>; /* in bits: 16 Mbit = 2 MB */
+		has-dpd;
+		t-enter-dpd = <3000>;
+		t-exit-dpd = <160000>;
+		/*
+		 * Deep power-down except while it is being read or written.
+		 * Standby draws considerably more than the whole rest of the
+		 * idle board (see the flash data sheet, measure with the PPK2).
+		 */
+		zephyr,pm-device-runtime-auto;
+	};
+};
+
+/*
+ * Flash layout of firmware v2. It differs from v1, so a v1 device has to be
+ * flashed once over SWD. Everything in here is fixed for all later updates
+ * over the air - do not change it once devices are in the field.
+ *
+ *   internal flash (512 KB)
+ *     0x00000  56 KB  MCUboot
+ *     0x0E000 456 KB  application (slot 0)
+ *
+ *   external flash (2 MB)
+ *     0x000000  456 KB  update slot (slot 1, same size as slot 0)
+ *     0x072000   32 KB  settings (NVS)
+ *     0x07A000 1560 KB  datalog
+ */
+&flash0 {
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		boot_partition: partition@0 {
+			label = "mcuboot";
+			reg = <0x00000000 0x0000e000>;
+		};
+
+		slot0_partition: partition@e000 {
+			label = "image-0";
+			reg = <0x0000e000 0x00072000>;
+		};
+	};
+};
+
+&ext_flash {
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		slot1_partition: partition@0 {
+			label = "image-1";
+			reg = <0x00000000 0x00072000>;
+		};
+
+		storage_partition: partition@72000 {
+			label = "storage";
+			reg = <0x00072000 0x00008000>;
+		};
+
+		datalog_partition: partition@7a000 {
+			label = "datalog";
+			reg = <0x0007a000 0x00186000>;
+		};
+	};
+};

@@ -1,0 +1,33 @@
+menu "Power"
+
+config PHYFOB_BATTERY
+	bool "Measure the coin cell voltage"
+	default y
+	select ADC
+	help
+	  Measures the supply voltage with the SAADC (channel in the board
+	  devicetree, node zephyr,user) and publishes voltage and estimated
+	  charge on battery_chan. Without it the Battery Service reports its
+	  start value of 100 %.
+
+if PHYFOB_BATTERY
+
+config PHYFOB_BATTERY_INIT_PRIORITY
+	int "Init priority of the battery measurement"
+	default 70
+
+config PHYFOB_BATTERY_INTERVAL_MINUTES
+	int "Minutes between two battery measurements"
+	default 10
+	range 1 1440
+	help
+	  In addition one measurement is taken shortly after start-up and
+	  shortly after every new connection.
+
+endif # PHYFOB_BATTERY
+
+module = PHYFOB_POWER
+module-str = phyphox:mini power
+source "subsys/logging/Kconfig.template.log_config"
+
+endmenu

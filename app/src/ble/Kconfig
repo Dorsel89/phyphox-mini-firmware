@@ -1,0 +1,30 @@
+menu "Bluetooth"
+
+config PHYFOB_BLE_INIT_PRIORITY
+	int "Init priority of the Bluetooth module"
+	default 90
+	help
+	  Bluetooth starts last: once it reports "ready" the state machine
+	  starts advertising, and by then every other module must be listening.
+
+config PHYFOB_BLE_TX_IN_FLIGHT
+	int "Notifications handed to the Bluetooth stack at a time"
+	default 8
+	range 1 10
+	help
+	  Flow control of the data characteristics. Must not exceed the number
+	  of TX buffers (CONFIG_BT_L2CAP_TX_BUF_COUNT, CONFIG_BT_CONN_TX_MAX).
+
+config PHYFOB_BLE_AUTO_CONN_PARAMS
+	bool "Choose the connection parameters from the sensor load"
+	default y
+	help
+	  Short connection interval only for high data rates, otherwise a
+	  relaxed interval with peripheral latency to save energy. A client can
+	  still set parameters by hand (device settings, command 0x01).
+
+module = PHYFOB_BLE
+module-str = phyphox:mini Bluetooth
+source "subsys/logging/Kconfig.template.log_config"
+
+endmenu

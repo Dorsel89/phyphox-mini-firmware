@@ -1,0 +1,6 @@
+board:
+  name: phyfob
+  full_name: phyphox:mini
+  vendor: phyphox
+  socs:
+    - name: nrf52832
