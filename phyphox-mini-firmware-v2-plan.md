@@ -7,10 +7,591 @@
 
 ---
 
-## Stand der Umsetzung (Sitzungen 1 bis 3, 2026-11-09/10)
+## Stand der Umsetzung (Sitzungen 1 bis 6, 2026-11-09 bis 13)
 
 **Hier weiterlesen, wenn du die Arbeit fortsetzt.** Legende: ✅ Kriterium des Schritts erfüllt ·
 🟡 Code geschrieben und baut, aber nicht getestet · 🔧 teilweise · ⬜ offen.
+
+### Sitzung 6 (2026-11-13) – Strommessung v2 mit dem PPK2
+
+Board A50, Firmware 2.0.0, PPK2 als Amperemeter (Nutzer legt 2,994 V an VIN), J-Link abgezogen. Ergebnisse und
+Einordnung in [docs/energie.md](docs/energie.md) („Messwerte v2“), Rohwerte in `tools/power/results/summary.csv`.
+
+- **Advertising (2 s): 12,8 µA im Mittel, Grundstrom 7,1 µA** – so gut wie der alte v1-Wert (12,7 µA).
+  Verbunden ohne Messung 17,4 µA, HDC1080 1 s 28,8 µA, STCC4 1 s 929 µA, LSM6DSR 104 Hz 1,53 mA
+  (Grundlast 1,22 mA = Sensor im High-Performance-Modus), 6667 Hz 5,05 mA, BMP581 Standard 1,71 mA
+  (Continuous, ca. 500 Werte/s), Datenlogger alle 10 s mit allen Sensoren 102 µA (≈ 0,9 mC je Datensatz,
+  gerechnet ≈ 16 µA bei 300 s).
+- **Fehler in `tools/power/measure.py` behoben:** Im Amperemeter-Modus wurde `VOUT` nicht eingeschaltet (Board
+  ohne Strom); Restdaten einer abgebrochenen Messung ließen `get_modifiers()` scheitern; bei 50 ms
+  Abfrageabstand gingen ein Drittel der Samples verloren und die Zeitachse schrumpfte (Advertising schien alle
+  1,3 s zu kommen). Jetzt 10 ms und eine Warnung unter 97 % der Sollrate.
+- Das PPK2 schaltet `VOUT` ab, wenn der Port geschlossen wird → jeder Aufruf startet das Board neu. Gemessen
+  wurde deshalb mit einem Ablaufskript (Scratchpad, nicht im Repo), das das PPK2 offen hält und die Zustände
+  per BLE herstellt. Datenlogger danach wieder wie vorher: läuft, Maske 0x0F, 300 s.
+- **Offen:** v1 mit PPK2 nachmessen (nur dann gibt es die Tabelle v1 gegen v2); Messung mit Handys statt
+  Windows; mögliche Einsparungen (LSM6DSR Low-Power bei kleinen Raten, BMP581 mit fester Rate statt
+  Continuous) – nicht umgesetzt, erst mit dem Nutzer entscheiden.
+
+### Sitzung 5 (2026-11-12) – RTT ohne Löschgefahr, offene Fehlschläge geklärt
+
+**Neuester Stand. Wo dieser Abschnitt Sitzung 4 widerspricht, gilt dieser.** Abgearbeitet sind die
+Punkte 1 bis 4 der Liste „Als Nächstes“ vom Nachmittag des 2026-11-11. Nichts ist committet.
+
+#### Warum das Board gelöscht wurde (Punkt 1)
+
+- **Der SWD-Takt war zu hoch.** `run_on_board.py` und `rtt_log.py` starteten `JLinkRTTLogger -Speed 4000`.
+  An A50 mit dem J-Link EDU Mini (802008502) liefert SWD bei 3000 und 4000 kHz fehlgeschlagene
+  Lesezugriffe und gekippte Bits (einzelne Bits 0→1), dazu Meldungen wie „Could not find supported CPU“
+  und „DAP error while reading AIRCR“. Bei 1000 und 2000 kHz waren alle Lesezugriffe stabil (Flash und
+  RAM; CPU laufend, angehalten und mit vollem RTT-Puffer wartend).
+- **150 Verbindungen bei 4000 kHz** (über die J-Link-DLL mit pylink und einem Hook, der die Frage der DLL
+  abfängt und ablehnt): 146 in Ordnung, 1 Lesefehler, 2-mal las sich das UICR-Wort als `FFFFFFFF`, 1-mal
+  als `00410036`, und **1-mal fragte die DLL, ob sie den Chip entsperren soll**. Fenstertitel
+  „J-Link V8.18 Info“, Text: „CTRL-AP indicates that the device is secured. For debugger connection the
+  device needs to be unsecured. Note: Unsecuring will trigger a mass erase of the internal flash. Do you
+  want to unsecure the device? If "Do not show this message again" is selected, your choice will be
+  remembered and be performed automatically in the future.“ Der Hook lehnte ab, das UICR blieb
+  `00410032`. Bei 1000 kHz: 10 von 10 Verbindungen in Ordnung, keine Frage.
+- **In der Registry steht eine gemerkte Antwort:** `HKCU\Software\SEGGER\J-Link\DontShowAgain`, Wert
+  `DontShowAgainUnlockNordicNRF52 = 1`. Der Schlüssel wurde zuletzt am 2026-11-11 um 08:44:46
+  geschrieben, also vor dem Vorfall (15:44 Uhr). Die SEGGER-Programme wiederholen die gemerkte Antwort
+  dann vermutlich ohne Rückfrage. **Nicht belegt:** ob `1` „Ja“ bedeutet und ob am 2026-11-11 genau das
+  passiert ist. Was der Nutzer um 15:44 Uhr bestätigt hat, bleibt unbekannt (möglich ist auch der
+  Lizenzhinweis des EDU Mini). **Der Wert ist nicht geändert und bleibt so** (Entscheidung des Nutzers,
+  2026-11-12). Löschen ginge mit
+  `reg delete "HKCU\Software\SEGGER\J-Link\DontShowAgain" /v DontShowAgainUnlockNordicNRF52`.
+- Nur notiert, nicht als Ursache belegt: Die nRF-Connect-Erweiterung von VS Code lässt dauerhaft
+  `nrfutil-device --json list --hotplug` laufen.
+- Warum SWD über 2000 kHz an diesem Aufbau unzuverlässig ist (Kabel, Adapter, Versorgung), ist nicht
+  untersucht.
+
+**Schutz, eingebaut:**
+
+- Neu: `tools/jlink_rtt.py`. Liest RTT über die J-Link-DLL (Python-Paket `pylink-square` 2.1.0, von mir
+  mit pip installiert) mit **1000 kHz**. Fragt die DLL nach dem Entsperren, antwortet ein Hook mit Nein
+  und gibt den Text aus; das aufrufende Skript bricht dann ab. Die Frage kommt beim Hook an, auch wenn in
+  der Registry eine Antwort gemerkt ist (so in der Messung oben).
+- `tools/rtt_log.py` und `tests/unit/run_on_board.py` lesen darüber. `JLinkRTTLogger` wird nicht mehr
+  gestartet. `run_on_board.py` liest außerdem das UICR-Wort vor und nach dem Lauf und endet mit
+  Exit-Code 2, wenn es sich geändert hat.
+- Doku: Warnkasten in `docs/bauen-und-flashen.md`, beide Abschnitte in `tools/README.md`, Kommentare in
+  `app/overlays/debug.conf` und `tests/unit/build_for_board.sh` (dort stand noch „RTT Viewer öffnen“).
+  `python -m mkdocs build --strict`: Exit-Code 0.
+- **Regel:** An den Boards keine SEGGER-Programme (RTT Viewer, `JLinkRTTLogger`, J-Link Commander, Ozone)
+  mit mehr als 1000 kHz, und die Entsperr-Frage mit Nein beantworten. Läufe mit dem J-Link kündige ich
+  weiter an.
+
+#### Unit-Tests am Board (Punkt 2)
+
+- `python tests/unit/run_on_board.py` läuft in einem Zug durch: **Exit-Code 0, 7 von 7 Apps, 88 Tests**
+  (`app_sm` 16, `app_time` 13, `battery` 5, `bthome` 7, `datalog_record` 19, `events` 3,
+  `sensor_config` 25). Zwei vollständige Läufe (vormittags 43 s; nachmittags mit dem endgültigen Stand des
+  Skripts), UICR vorher und nachher `00410032`. Das Log von `datalog_record` aus dem ersten Lauf ist bis
+  auf Zeilenenden gleich dem von Hand gewonnenen vom Vortag (4971 Byte).
+- Die Abbrüche vom Vortag („nach 4095 Byte“, „Logger liest 0 Byte“) kamen vom SWD-Takt, nicht vom vollen
+  RTT-Puffer. Bei 1000 kHz wird auch eine App ausgelesen, die mit vollem Puffer wartet. Die Idee „Puffer
+  auf 8192 Byte“ ist nicht umgesetzt und nicht nötig.
+- Der RTT-Puffer und sein ungelesener Inhalt überleben einen Reset und das Flashen der nächsten Test-App.
+  Der Runner wertet deshalb erst ab dem letzten Boot-Banner.
+- `tools/rtt_log.py --reset` setzt das Board jetzt über die Debug-Schnittstelle zurück und liefert das
+  ganze Log (geprüft: 75 s Aufnahme, Zeilen bis 35 s nach dem Reset; ohne Reset 400 s). Die Einschränkung
+  „nur die ersten Sekunden“ aus Sitzung 4 gilt nicht mehr.
+
+#### Die Fehlschläge der BLE-Tests (Punkte 3 und 4)
+
+| Fehlschlag | Ergebnis |
+|------------|----------|
+| `datalog-reset`: 10 s statt 2 bis 5 s nach dem Reset (2026-11-11) | **Fehler im Test, behoben.** Solange ein Telefon verbunden ist, pausiert die Aufzeichnung. Zwischen dem Abruf vor dem Reset und dem Reset schreibt das Board manchmal noch Datensätze; der Test hielt dann die Pause des Abrufs (10 oder 11 s) für den Reset. Jetzt zählt der letzte Sprung im Log als Reset, ein früherer wird als Pause ausgegeben. Nachgestellt in beiden Fällen (zweiphasig, Debug-Build, Reset per J-Link) und über SMP im Gesamtlauf: 2 s, „davor 1 Sprung von [11] s“ |
+| `lsm6dsr`: 2503 und 2378 Hz statt 3332 und 6667 Hz (2026-11-11) | **Nicht wieder aufgetreten**, Ursache nicht belegt. Sechs weitere Läufe alle 34/34 (drei mit Debug-Build und RTT, drei mit der Firmware). Im RTT-Log wirkte die Anforderung von 15 ms jedes Mal nach 0,22 s. Passend zur Vermutung „Intervall wurde nicht wirksam“: 2440 Hz ≈ 7348 Hz / 3, also ein Intervall von 45 ms; und Windows hat einmal von sich aus 45 ms eingestellt (Lauf von `device-info`: 60 ms beim Verbinden, 15 ms, 30 ms auf Anforderung der Firmware, 45 ms, 30 ms). Die Firmware fordert manuelle Parameter einmal an (200 ms nach dem Schreiben auf `cddf1022`) und prüft nur 5 s nach dem Verbinden und 1 s nach einem Schreiben auf eine Sensor-Config erneut (`app/src/ble/device_settings.c`). Nicht geändert |
+| `datalog-time`: Verbindungsende am Gerät (Punkt 4) | **Gemessen:** Windows hält die Verbindung nach `disconnect()` und beendet sie rund 3,1 s später (3,10 bis 3,13 s, 4 von 4, Grund 0x13 im RTT-Log). Die Vermutung „Supervision-Timeout“ aus Sitzung 4 war falsch. Kommentar im Test berichtigt |
+| `datalog-time`: `TimeoutError` ohne Text in Sitzung C (Gesamtlauf 2026-11-12 vormittags) | **Vermutlich der PC, nicht belegt.** Der SMP-Reset hatte für Suchen und Verbinden zusammen 30 s; smpclient meldet das Überschreiten ohne Text, ein Timeout der Anfrage hätte einen. Windows sah das Board in diesem Lauf nach 0,4 bis 56 s. `smp_reset()` gibt dem Verbinden jetzt 90 s. Der Fehler trat in drei weiteren Läufen nicht auf (einer vor, zwei nach der Änderung); in einem davon brauchte ein SMP-Reset 80,4 s. Damit so etwas nicht wieder ohne Auskunft bleibt, nennt `minitest/runner.py` bei einer Ausnahme jetzt die Stelle im Testcode |
+| `datalog-time`: „A nach der Zeit: 5 (erlaubt 6..10)“ (Wiederholung 2026-11-12) | **Fehler im Test, behoben.** Die Untergrenze der Anzahl rechnete mit 2 s vom `disconnect()` bis zum ersten Datensatz; gemessen sind 3,1 s bis zum Verbindungsende plus bis zu zwei Intervalle (gesehen: 3,3, 4,3 und 4,9 s). Neu: `LINK_END_S` = 3,5 s plus ein Intervall. Lauf danach: 24 ok, 0 Fehlschläge, Exit-Code 0 (24 statt 25 Prüfungen: eine entsteht nur, wenn Sitzung C nach dem Abruf noch einen Datensatz schreibt) |
+
+**BLE-Gesamtlauf am Vormittag** (`run_all.py --board A50`, Firmware 2.0.0 aus `build_v2_fota`, Durchlauf
+`2026-11-12T08:52:18Z-ee3afa`, Exit-Code 1): device-info 20/20, config 66/66, bmp581 15/15,
+hdc1080 10/10, lsm6dsr 34/34, datalog 32/32, datalog-reset 11/11; stcc4 8 ok und 1 Fehlschlag (380 ppm
+fest, Kalibrierung fehlt); datalog-time 3 ok und der `TimeoutError` aus der Tabelle.
+
+**BLE-Gesamtlauf am Nachmittag, mit allen Korrekturen an den Tests** (Durchlauf
+`2026-11-12T14:35:50Z-1c3436`, nach dem Zurückflashen der Firmware): **Exit-Code 0, alle neun Tests ohne
+Fehlschlag.** device-info 20/20, config 66/66, bmp581 15/15, hdc1080 10/10, stcc4 9/9, lsm6dsr 34/34,
+datalog 32/32, datalog-reset 11/11, datalog-time 24/24.
+
+- `stcc4` besteht hier, weil der Sensor 436 bis 467 ppm lieferte (Mittel 452 ppm) und nicht an der
+  Untergrenze von 380 ppm stand wie am Vormittag. Die Kalibrierung ist damit nicht erledigt.
+- In diesem Lauf dauerte ein SMP-Reset 80,4 s (Sitzung C des Zeittests). Mit der alten Grenze von 30 s
+  wäre der Test dort abgebrochen.
+
+- In `tests/ble/results/measurements.jsonl` stehen von heute auch Fehlschlag-Zeilen, die keine Fehler der
+  Firmware sind: eine **absichtlich herbeigeführte** bei `datalog-reset` (11 s, alte Prüfung, Debug-Build)
+  und die beiden von `datalog-time` aus der Tabelle. Die Datei wird nur fortgeschrieben.
+- Beobachtet, nicht untersucht: Windows braucht zum Finden des Boards zwischen 0,2 und 56 s, nach einem
+  Reset meist über 20 s. Ob das am Advertising-Intervall nach dem Start oder am Scan von Windows liegt, ist
+  offen.
+
+#### Geänderte Dateien (alles uncommittet)
+
+`tools/jlink_rtt.py` (neu), `tools/rtt_log.py`, `tests/unit/run_on_board.py`,
+`tests/unit/build_for_board.sh` und `app/overlays/debug.conf` (nur Kommentare),
+`tests/ble/test_datalog_reset.py`, `tests/ble/test_datalog_time.py`, `tests/ble/minitest/ble.py`,
+`tests/ble/minitest/runner.py`, `docs/bauen-und-flashen.md`, `tools/README.md`. Fortgeschrieben:
+`tools/flash_v2_history.csv` (zwei Zeilen), `tests/ble/results/measurements.jsonl`. **Die Firmware in
+`app/` ist heute nicht geändert.**
+
+**Zustand von Board A50 am Ende:** Firmware 2.0.0 (`build_v2_fota`, Entwicklungsschlüssel), zuletzt
+geflasht um 15:34 Uhr nach den Unit-Tests, UICR `00410032 FFFFFFFF`. Slot 0 aktiv und bestätigt, in Slot 1
+das alte Testimage 2.0.2. Datalog: Maske 0x0F, 300 s, im Log die Datensätze der Tests.
+
+**Als Nächstes:**
+
+1. **Entschieden vom Nutzer (2026-11-12): Der gemerkte Wert `DontShowAgainUnlockNordicNRF52` in der
+   Registry bleibt, wie er ist.** Die SEGGER-Programme fragen also weiterhin nicht nach; umso mehr gilt
+   die Regel oben (RTT nur über `tools/rtt_log.py` und `run_on_board.py`). Offen: SWD-Verkabelung
+   ansehen, wenn mehr als 1000 kHz gebraucht werden.
+2. Mit dem Nutzer (unverändert): Zeit aus der phyphox-App (Android, iOS), Zeitachse in
+   `Datalog_Readout`, ~~Strommessung mit dem PPK2~~ (v2 gemessen am 2026-11-13, siehe Sitzung 6),
+   STCC4-Kalibrierung, Device Manager, Home Assistant.
+3. Möglich, erst mit Handys prüfen: Die Firmware fordert die Verbindungsparameter erneut an, wenn die
+   Gegenstelle sie nachträglich ändert (siehe `lsm6dsr` in der Tabelle).
+4. Unit-Tests auf `native_sim` und in der CI (G1), Datalog-Ring mit emuliertem Flash.
+5. Aufräumen nur nach Rückfrage: `build_v2/VERSION.orig`, `build_v2_fota_201`, `build_v2_fota_202nc`,
+   `build_v2_dbgtest`.
+
+### Sitzung 4 (2026-11-11) – erste Läufe am Gerät (Board A50)
+
+**Ab hier ist v2 auf Hardware gelaufen.** Wo dieser Abschnitt älteren Abschnitten widerspricht, gilt
+dieser. Board: `phyphox:mini A50` (UICR `0x00410032`, kein eigener Name), J-Link 802008502,
+Versorgung ~3,2–3,3 V. Nichts ist committet.
+
+| Was | Ergebnis | Wie geprüft |
+|-----|----------|-------------|
+| Unit-Tests am Board (Hardwaretest 16) | alle 7 Apps bestanden, 78 Tests, 0 Fehler | `python tests/unit/run_on_board.py` (flasht nacheinander; las RTT bis 2026-11-11 mit `JLinkRTTLogger`, seit 2026-11-12 über `tools/jlink_rtt.py`) |
+| Start (Nr. 1) | Name ohne `\n`, Flash per SFDP erkannt (2 MiB), NVS ok, HDC1080 ohne die alte Hersteller-ID-Meldung, Batterie 3,15–3,28 V | RTT-Log des Debug-Builds (`python tools/rtt_log.py --reset`) |
+| **Fehler 1: BMP581 startete nicht** | behoben, siehe unten | RTT-Log, Registerdiagnose am Board |
+| **Fehler 2: Advertising-Endlosschleife** | behoben, siehe unten | CPU angehalten, PC-Stichproben aufgelöst |
+| BLE-Tests, Schnelllauf gegen Debug-Build | alles bestanden außer STCC4 „CO₂ fest 380 ppm“ | `run_all.py --board A50 --fast` |
+| **BLE-Tests, vollständig, gegen den Build mit Bootloader** (Nr. 15) | device-info 20/20, config 66/66, bmp581 15/15, hdc1080 10/10, lsm6dsr 34/34, datalog 28/28, datalog-reset 10/10; **stcc4 8 ok, 1 Fehlschlag** (380 ppm fest) | `run_all.py --board A50`, Exit-Code 1 wegen STCC4 |
+| LSM6DSR bis 6667 Hz (Nr. 5) | alle Raten 104–6667 Hz kommen an, FIFO-Burst-Lesen funktioniert, 0 verworfene Notifications | Datenraten-Durchlauf des Tests bei 15 ms |
+| **LSM6DSR-Zeitstempel stimmen** | Rate aus Gerätezeitstempeln = Rate nach PC-Uhr (Abweichung ≤ 0,2 %) | eigenes Skript, 20 s je Modus |
+| LSM6DSR: echte Abtastrate hängt vom Gyroskop ab | nur Beschleunigung: 114,8 Hz bei nominal 104 Hz (+10,4 %); mit Gyroskop: 111,1 Hz (+6,8 %); Faktor über alle Raten gleich | dasselbe Skript; Ursache nicht im Datenblatt nachgelesen |
+| BMP581 | 496 Hz bei 1x, alle 8 Oversampling-Stufen, IIR senkt das Rauschen auf 1/10 | Test |
+| Datalog übersteht Reset (Nr. 8) | 32 Records vor, 55 nach dem SMP-Reset, keiner verloren, Einstellungen übernommen | `test_datalog_reset.py` |
+| **Update per Funk 2.0.0 → 2.0.1** (Nr. 12, E3) | Upload 170 KB in 42 s (4,1 kB/s), Slot-Tausch, danach „active, confirmed“ – das Image hat sich **selbst** bestätigt | `python tools/fota_update.py build_v2_fota_201/dfu_application.zip --board A50`, Exit-Code 0 |
+| **Rückfall bei unbestätigtem Image** (Nr. 12) | 2.0.2 mit `fota_no_confirm.conf` lief nach dem Update „active“, aber nicht „confirmed“; nach einem weiteren Reset lief wieder 2.0.1 „active, confirmed“ | `fota_update.py … --expect rollback` (brach wegen zu kurzer Wartezeit des Skripts mit Exit-Code 1 ab), Rest von Hand mit `--list` / `--reset` nachgewiesen |
+| **Update-Sperre bei laufender Messung** (Nr. 13) | Upload abgelehnt mit SMP-Fehler `rc=10` (busy); nach Stopp der Messung läuft derselbe Upload an | eigenes Skript, eine Verbindung |
+| HDC1080 bei 15 ms (Nr. 3, C4) | 10 von 10 Prüfungen, Intervalle 300/500/1000 ms auf 0,1 ms genau, kein Aussetzer | `test_hdc1080.py --conn-params 15,15,0,2500` (15 ms angefordert; das tatsächliche Intervall in diesem Lauf nicht mitgeloggt) |
+| `tools/flash_v2.py` (Nr. 11, E4) | Name richtig gelesen (A50), UICR vorher = nachher, MCUboot startet die App, SMP-Dienst vorhanden | zweimal am Board gelaufen, `tools/flash_v2_history.csv` |
+
+**Fehler 1 – BMP581 (C2, Entscheidungslog).** Der Zephyr-Treiber `bosch,bmp581` kann auf dem nRF52
+keine Register schreiben: Er schickt Registeradresse und Wert als zwei RTIO-Schreibaufträge, und
+`i2c_nrfx_twim_rtio.c` beginnt jeden mit einer eigenen Startbedingung (nachgelesen in
+`i2c_nrfx_twim_common.c: i2c_nrfx_twim_msg_transfer`). Folge am Board: „Failed to perform soft-reset: -14“,
+Sensor aus. Ein Soft Reset per einzelnem `i2c_reg_write_byte_dt` funktioniert (am Board gemessen: POR-Flag
+nach ~1,5 ms). **Lösung:** `app/src/sensors/bmp581/bmp581.c` spricht den Sensor ganz per Registerzugriff an,
+`CONFIG_BMP581=n` in `app/prj.conf`, die DT-Eigenschaften des Treibers sind entfernt. Damit sind auch
+`I2C_RTIO` und seine zwei Work-Queues aus dem Build, die Warnung „Experimental symbol I2C_RTIO“ ist weg.
+
+**Fehler 2 – Advertising-Endlosschleife (D3).** `recycled()` in `ble_core.c` meldete „nicht verbunden“
+bei jedem freigegebenen Verbindungsobjekt – auch wenn nur `bt_le_adv_stop()` das Objekt des
+verbindbaren Advertisings freigab. Der Zustandsautomat startete darauf das Advertising neu, was es
+zuerst stoppt: Dauerschleife ohne ein einziges Advertising-Paket, CPU dauerhaft wach. Trat 10 s nach
+jeder Trennung auf (Wechsel `ADV_FAST` → `ADV_IDLE`). **Lösung:** `link_down_pending` – veröffentlicht
+wird nur nach einem echten Verbindungsende oder fehlgeschlagenen Verbindungsversuch. Der Unit-Test
+`app_sm` konnte das nicht finden (kein Bluetooth-Stack im Test).
+
+**Größen nach den Änderungen** (NCS v3.4.2, von Grund auf gebaut, Exit-Code 0):
+
+| Build | Flash | RAM |
+|-------|-------|-----|
+| Release ohne Bootloader (`build_v2`) | 157 724 B | 42 488 B (64,8 %) |
+| Release mit Bootloader (`build_v2_fota`), App | 170 124 B | 50 992 B (**77,8 %**, vorher 85,2 %) |
+| MCUboot | 42 136 B von 56 KB | – |
+| Debug (`build_v2_debug`) | 189 200 B | 52 728 B (80,5 %, vorher 87,6 %) |
+
+Einzige verbleibende Build-Warnung: „Using default MCUboot signing key file“.
+
+**Neu in dieser Sitzung:**
+
+- `tests/unit/run_on_board.py` – Unit-Tests am Board automatisch.
+- `tools/rtt_log.py` – RTT-Log aufzeichnen, auf Wunsch ab Reset. Nimmt die Adresse des
+  RTT-Kontrollblocks aus der Map-Datei; ohne sie fand der Logger nach einem Flash mit anderem
+  RAM-Layout den alten Block und zeigte das Log der vorherigen Firmware.
+- `tools/fota_update.py` – Update eines v2-Boards per SMP **ohne** Fremdbestätigung, mit
+  Rückfall-Test (`--expect rollback`), `--list`, `--reset`. Am Gerät gelaufen (siehe Tabelle).
+- `CONFIG_PHYFOB_FOTA_TEST_NEVER_CONFIRM` + `app/overlays/fota_no_confirm.conf` – Test-Image, das sich
+  nie bestätigt. Gebaut und am Gerät benutzt.
+- `app/overlays/debug.conf`: Log-Thread-Stack 1024 statt 768 (war zu 87 % voll).
+- `docs/module/bmp581.md` angepasst.
+
+**Beobachtungen ohne Handlungsbedarf bzw. offen:**
+
+- STCC4 an A50 liefert fest 380 ppm (Untergrenze der Sensorausgabe) – Sensor misst zu niedrig,
+  Kalibrierung mit `STCC4_Calibration` nötig. Kein Protokollfehler; ob die Kalibrierung in v2
+  funktioniert, ist ungetestet.
+- Warnung beim Start: „Num of Controller's ACL packets != ACL bt_conn_tx contexts (3 != 10)“. Die
+  Werte sind dieselben wie in v1 (`CONFIG_BT_BUF_ACL_TX_COUNT=10`, Controller 3). Kandidat zum
+  RAM-Sparen, nicht geändert.
+- Windows fand das Board im langsamen Advertising (2 s) teils erst nach 18–31 s. Nicht mit v1 verglichen.
+- Die BLE-Testsuite stellt nach einem abgebrochenen Datalog-Test dessen Zwischenstand als „Ausgangszustand“
+  wieder her (Intervall 1 s). Von Hand auf Maske `0x0F`, 300 s zurückgesetzt.
+- Thread-Stacks im Debug-Build (höchste Auslastung): datalog 48 %, sensors 39 %, BT RX 32 %, sysworkq 23 %,
+  bt_tx_processor 46 % – Spielraum zum Verkleinern (F1), nicht geändert.
+
+**Zum Update-Test noch festzuhalten:**
+
+- Der Tausch der Slots dauert grob eine Minute (Slot 1 liegt im externen Flash); so lange sendet das Board
+  nichts. Genau gemessen ist die Dauer nicht. Windows meldet das Board in dieser Zeit aus dem Scan-Cache
+  weiter als „gefunden“ – `fota_update.py` wartet deshalb mit Wiederholungen (Verbindungs-Timeout 60 s).
+- Nach einem Reset startet das Board im langsamen Advertising (2 s). Ein Client, der nach dem Update
+  wieder verbinden will, braucht dadurch länger. Mögliche Verbesserung: nach jedem Start 10 s schnelles
+  Advertising. Nicht umgesetzt.
+- Auf A50 läuft jetzt **2.0.1** (aus `build_v2_fota_201`), in Slot 1 liegt ein angefangener Upload von
+  2.0.2. `app/VERSION` steht wieder auf 2.0.0. Die Build-Ordner `build_v2_fota_201` und
+  `build_v2_fota_202nc` sind Testmaterial.
+- Nicht getestet: Update mit dem nRF Connect Device Manager am Handy, Sperre bei schwacher Batterie,
+  `ble_ota_flasher` gegen v2 (bestätigt von außen, siehe Offene Punkte Nr. 11 – `tools/fota_update.py`
+  ist der Ersatz für v2, bisher nur für ein Board).
+
+**Als Nächstes (Reihenfolge):**
+
+1. ~~Neues Datalog-Format einbauen~~ – eingebaut. **Der aktuelle Stand und die nächsten Schritte stehen
+   unter „Stand am Ende von Sitzung 4 – hier geht es weiter“** (hinter dem Konzept).
+2. Offen und nur mit dem Nutzer möglich: Strommessung mit dem PPK2 (Nr. 2, F2), Experimente mit phyphox (Nr. 7),
+   STCC4-Kalibrierung, Verbindungsparameter mit iOS/Android (Nr. 9), BTHome mit Home Assistant,
+   Update mit dem Device Manager am Handy.
+
+### Konzept: Datalog-Format 2 – Records ohne Zeitstempel, Zeitabgleich mit UTC
+
+**Vom Nutzer beauftragt am 2026-11-11, am selben Tag eingebaut und am Board A50 gelaufen** – Stand,
+Abweichungen vom Konzept und Testergebnisse stehen im Abschnitt „Umsetzung Datalog-Format 2“ direkt
+unter diesem Konzept. Der Konzepttext selbst ist unverändert. Zwei Ziele:
+
+1. Zeitstempel nicht mehr in jedem Record speichern (sie ergeben sich aus Startzeit + Intervall).
+2. Die UTC-Zeit nutzen, die phyphox ohnehin schickt, damit Log-Daten auch über Neustarts hinweg einer
+   echten Uhrzeit zugeordnet werden können.
+
+**Heute (Format 1):** Sektor 4096 Byte = 16-Byte-Kopf + 255 Records zu 16 Byte (Zeit u32, Druck u32,
+CO₂ u16, Temperatur i16, Feuchte u16, Maske u8, CRC-8). 390 Sektoren → 99 450 Records. Die Zeit ist eine
+„Logger-Uhr“, die nach einem Neustart eine Sekunde nach dem letzten Record weiterläuft; Lücken sind unsichtbar.
+
+**Neu (Format 2):**
+
+- **Record: 10 Byte**, immer gleich aufgebaut: Druck u24 (0,1 Pa), CO₂ u16 (ppm), Temperatur i16
+  (0,01 °C), Feuchte u16 (0,01 %), CRC-8. Keine Zeit, keine Maske. Ein fehlender Wert bekommt einen
+  Sonderwert (Druck `0xFFFFFF`, CO₂/Feuchte `0xFFFF`, Temperatur `0x8000`); so ist ein Record ohne
+  jeden Wert nie mit einem leeren Slot (alles `0xFF`) zu verwechseln.
+- **Abschnittskopf: 30 Byte (3 Slots)**, erkennbar an `0xFFFFFE` in den Druck-Bytes. Inhalt:
+  Version u8 (= 2), Sektor-Sequenznummer u32, Sitzungsnummer u16 (zählt Neustarts, in denen geloggt
+  wurde), Intervall u16, Maske u8, Flags u8 (Bit 0: UTC gültig), `clock_s` u32 (Sekunden seit
+  Sitzungsbeginn für den ersten Record nach dem Kopf), `utc_s` u32 (Unix-Zeit zu `clock_s`, sonst 0),
+  4 Byte Reserve, CRC-32.
+- Zeit eines Records = `clock_s` + Position hinter dem Kopf × Intervall. Ein Slot mit falscher CRC
+  (Stromausfall beim Schreiben) zählt als Record ohne Werte, damit die Position stimmt.
+- **Ein Abschnittskopf steht** am Anfang jedes Sektors (der Ring überschreibt den ältesten Sektor,
+  jeder Sektor muss für sich lesbar sein) und zusätzlich mitten im Sektor, wenn sich etwas ändert:
+  erster Record nach einem Neustart, anderes Intervall oder andere Maske, **erster** UTC-Abgleich einer
+  Sitzung. Bewusst kein „neuer Sektor bei jeder Änderung“: Eine schwache Zelle mit vielen Neustarts würde
+  sonst mit jedem Neustart einen Sektor verbrauchen und den Ring leerschieben.
+- **Kapazität:** 409 Slots je Sektor − 3 = 406 Records → 390 × 406 = **158 340 Records** (+59 %;
+  ~110 Tage bei 60 s, ~550 Tage bei 300 s).
+- **Messtakt auf festem Raster** (nächster Zeitpunkt = Start + n × Intervall, nicht „Intervall nach dem
+  letzten Schreiben“), sonst läuft die berechnete Zeit weg. Fällt ein Takt aus (z. B. während eines
+  langen Auslesens), wird ein Record ohne Werte geschrieben oder ein neuer Abschnitt begonnen.
+
+**UTC-Abgleich:**
+
+- phyphox schreibt auf `cddf0004` hinter dem Ereignis-Byte zwei Zeiten (Experimentzeit, Systemzeit).
+  `run_ctrl_write()` in `gatt.c` wertet bisher nur Byte 0 aus. **Zuerst am Gerät mitloggen**, was genau
+  ankommt (erwartet: 1 + 8 + 8 Byte, Millisekunden; Byte-Reihenfolge und iOS ungeprüft).
+- Neuer zbus-Kanal (z. B. `time_sync_chan`: UTC in ms + Uptime-Ticks beim Empfang). Der Datalogger merkt
+  sich den Bezug Uptime ↔ UTC für die laufende Sitzung und schreibt beim ersten Abgleich einen
+  Abschnittskopf mit `utc_s`; alle späteren Köpfe der Sitzung tragen ihn mit.
+- **Rückwirkend:** Innerhalb einer Sitzung läuft die Uptime durch. Ein einziger Abgleich datiert alle
+  Records der Sitzung, auch die davor (gleiche Sitzungsnummer → gleiche Uhr). Vor dem Auslesen deshalb
+  ein Vorlauf über die Abschnittsköpfe (wenige hundert kleine Lesezugriffe).
+- **Nicht zuordenbar** bleibt eine Sitzung, die nach einem Neustart ohne Handy begann und bis zum
+  nächsten Neustart keines sah (keine Echtzeituhr). Sie lässt sich nur eingrenzen: nach der vorigen,
+  vor der nächsten Sitzung.
+- Ganggenauigkeit: 32-kHz-Quarz, typisch einige Sekunden pro Tag (nicht gemessen); für diese Messgrößen
+  ausreichend. Spätere Abgleiche derselben Sitzung werden nicht gespeichert.
+
+**Auslesen (`cddf1010`):** Das Format bleibt int32 Zeit + float32 je Maskenbit, Zeit weiter in Sekunden
+relativ zum Messstart – dadurch braucht `Datalog_Readout` keine neue Dekodierung. Neu: Die Abstände
+stimmen über Neustarts hinweg, wenn die Sitzung einen UTC-Bezug hat. Die laufende Sitzung ist auch ohne
+UTC exakt (Uptime), z. B. für Skripte, die nur ein Byte auf `cddf0004` schreiben. Da phyphox den
+Messstart als Systemzeit kennt, kann `Datalog_Readout` eine Achse mit Datum/Uhrzeit zeigen (welches
+Graph-Attribut phyphox dafür hat, ist noch nachzusehen).
+
+**Noch zu entscheiden beim Einbau:** Wie kommen Sitzungen ohne UTC-Bezug beim Auslesen an?
+Vorschlag: wie heute lückenlos vor die nächste datierte Sitzung gesetzt (geschätzte Zeit), dazwischen
+ein Record nur aus NaN, damit die Kurve in phyphox unterbrochen ist; die Zahl der undatierten Records
+über `cddf1011` lesbar machen.
+
+**Betroffene Stellen:** `app/src/datalog/datalog_record.{c,h}` (Formate), `datalog.c` (Ring,
+Wiederherstellung nach Neustart, Takt, Auslesen, Test-Füllung), `app/src/ble/gatt.c`
+(`run_ctrl_write`), `app/src/events/` (neuer Kanal), `tests/unit/datalog_record/`,
+`tests/ble/test_datalog*.py` und `minitest/spec.py`, `phyfob-interface.yaml` (Kapazität, Frame von
+`cddf0004`, Zeitbezug), `docs/module/datalog.md`, Tabelle „Protokolländerungen“, Experiment
+`Datalog_Readout` (Zeitachse). Sektoren im Format 1 werden beim ersten Start gelöscht – es gibt noch
+kein ausgeliefertes v2-Gerät. Die Partitionsgrenzen bleiben; ein späterer Formatwechsel ginge auch per
+Funk-Update, dann aber mit Verlust oder Umrechnung vorhandener Logs.
+
+### Umsetzung Datalog-Format 2 (2026-11-11, Sitzung 4)
+
+**Geändert:** `app/src/datalog/datalog_record.{c,h}` (Formate), `app/src/datalog/datalog.c` (Ring,
+Takt, Zeitabgleich, Auslesen – fast komplett neu), `app/src/app/app_time.{c,h}`
+(`app_time_utc_from_event()`), `app/src/events/events.{c,h}` (Kanal `time_sync_chan`),
+`app/src/ble/gatt.c` (`run_ctrl_write()` gibt die Zeit weiter). Nichts ist committet.
+
+**Abweichungen vom Konzept (bewusst):**
+
+- **Die Logger-Uhr läuft über Neustarts hinweg weiter** (wie in Format 1), sie beginnt nicht bei jedem
+  Neustart bei 0. `clock_s` im Abschnittskopf ist diese Uhr. Dadurch hat jeder Record auch ohne UTC eine
+  eindeutige, aufsteigende Zeit, und Sitzungen ohne UTC brauchen keine Sonderbehandlung. Nach einem
+  Neustart geht die Uhr ein Intervall nach dem letzten gespeicherten Record weiter.
+- **Sitzungen ohne UTC-Bezug** werden beim Auslesen lückenlos vor die folgende Sitzung gesetzt (sie
+  bekommen deren Verschiebung). Der Record nur aus NaN als Trenner und die Zahl undatierter Records über
+  `cddf1011` sind **nicht** gebaut – offen, erst klären, wie phyphox NaN im Graphen zeichnet.
+- **Kein Vorlauf über alle Köpfe.** Stattdessen schaut das Auslesen nur dann voraus, wenn es auf eine
+  Sitzung ohne UTC im Kopf trifft, und überspringt dabei ganze Sektoren, solange der Kopf des nächsten
+  Sektors zur selben Sitzung gehört (`look_ahead()` in `datalog.c`).
+- **Der Kopf mit UTC wird sofort beim ersten Abgleich geschrieben**, nicht erst mit dem nächsten Record
+  (sonst ginge der Bezug verloren, wenn bis zum nächsten Neustart kein Record mehr kommt).
+- Fällt ein Takt aus, wird immer ein neuer Abschnitt begonnen (kein Record ohne Werte als Füller).
+- Die Zeit aus dem Ereignis wird in **beiden Byte-Reihenfolgen** angenommen, wenn sie zwischen 2020 und
+  2100 liegt (erwartet: Big Endian, so liest es die phyphox-Arduino-Bibliothek). **Mit der echten App
+  noch nicht geprüft** – das ist der wichtigste offene Punkt, siehe unten.
+- Ein beschädigter Abschnittskopf (Stromausfall beim Schreiben) belegt alle drei Slots; Records dahinter
+  werden bis zum nächsten gültigen Kopf verworfen. Nie provoziert, nur im Code so angelegt.
+
+**Am Gerät gelaufen (Debug-Build `build_v2_dbgtest` mit `overlays/debug.conf` + `datalog_test.conf`):**
+
+| Was | Ergebnis |
+|-----|----------|
+| Drei Sitzungen mit vorgetäuschter Uhr (letzte Sitzung bekommt eine um 3600 s spätere Zeit) | Sitzung A (3 Records vor dem Abgleich, 3 danach) liegt 3602 s vor Sitzung B – also auch die Records **vor** dem Abgleich sind datiert; B (nie ein Handy gesehen, 9 Records) direkt vor C (2 s Abstand = Neustart); C exakt. Auslesen „höchstens 1 min alt“: 38 von 52 Records, A fehlt wie erwartet |
+| Test-Füllung 1000 Records | 1000 zurück, alle Abstände 1 s |
+| Test-Füllung 3 × 65 535 (Ring läuft über), danach Reset | 158 061 Records in 46,8 s (3374 Records/s); alle Abstände 1 s außer an den zwei Füllgrenzen und am Reset. Füllen von 65 535 Records dauert rund 57 s (mit Löschen von ~160 Sektoren) |
+| Build | Debug mit Test-Füllung: 191 080 B Flash, 52 984 B RAM; ohne Warnung |
+
+Die Skripte dazu liegen nur im Scratchpad der Sitzung (`dl_time.py`, `dl_fill.py`); der Drei-Sitzungen-Test
+wird als `tests/ble/test_datalog_time.py` ins Repo übernommen (siehe „Stand der Nacharbeit“).
+
+Zusätzlich am Gerät gesehen: Nach einem Ereignis mit Zeit steht im RTT-Log
+`datalog: wall-clock time known: logger clock + 1794334069 s` – der Wert passt zur gesendeten Zeit
+(1794399667) minus Logger-Uhr (65559 s + 39 s Laufzeit). Eine zweite, abweichende Zeit in derselben
+Sitzung (Little Endian, 5000 s später) löste keine weitere Meldung aus.
+
+#### Stand am Ende von Sitzung 4 (2026-11-11, mittags) – hier geht es weiter
+
+> **Überholt:** Die Schritte 1 bis 7 der Liste unten sind am Nachmittag erledigt worden. Der aktuelle
+> Stand steht im Abschnitt „Fortsetzung am Nachmittag“ direkt darunter.
+
+Die Sitzung wurde vom Nutzer **mitten im Lauf der Unit-Tests am Board angehalten**. Was unten nicht als
+„gelaufen“ steht, ist nicht gelaufen.
+
+**Zustand von Board A50 – unklar, vor allem anderen klären:**
+
+- `tests/unit/run_on_board.py` wurde während der zweiten von sieben Test-Apps abgebrochen. Auf dem Board
+  liegt deshalb vermutlich eine **Unit-Test-App** (`app_sm` oder `app_time`), nicht die Firmware. Die
+  beiden dabei entstandenen Logs (`build_ut_hex/app_sm.rtt.log`, `app_time.rtt.log`, 13:21/13:22 Uhr)
+  sind nicht verwertbar (im Log von `app_time` steht die Ausgabe von `app_sm`).
+- Auch davor lief nur der Debug-Build `build_v2_dbgtest` **ohne Bootloader**. MCUboot ist also in jedem
+  Fall überschrieben; das Board braucht `tools/flash_v2.py`.
+- Der Datalog-Speicher enthält Testdaten (Füllung mit künstlichen Records). Die Datalog-Einstellung
+  stand zuletzt auf Maske 0x0F, 300 s.
+
+**Fertig:**
+
+| Was | Stand | Geprüft |
+|-----|-------|---------|
+| Firmware Format 2 | eingebaut, siehe oben | am Board mit dem Debug-Build (Tabelle oben) |
+| Builds | `build_v2_fota` (mit Bootloader): 171 656 B Flash, 51 120 B RAM (78,0 %); `build_v2` (ohne): 159 292 B Flash, 42 744 B RAM (65,2 %); `build_v2_dbgtest`: 191 096 B / 52 984 B | alle Exit-Code 0, keine Zeile mit `warning:`. Gegenüber Format 1: +1532 B Flash, +128 B RAM (Build mit Bootloader). `build_v2_debug`, `build_v2_fota_201` und `build_v2_fota_202nc` sind **nicht** neu gebaut (alter Stand, Format 1) |
+| Unit-Tests `tests/unit/datalog_record`, `tests/unit/app_time` | von einem Sonnet-Agenten auf die neue API umgeschrieben (19 bzw. 13 Tests) | alle sieben Test-Apps gebaut (Exit-Code 0, keine Warnung); **am Board nicht gelaufen** |
+| `phyfob-interface.yaml`, `docs/module/datalog.md`, `docs/module/ble.md`, `docs/architektur.md`, `docs/events.md`, `tools/README.md`, `docs/ble-schnittstelle.md` (erzeugt) | von einem Sonnet-Agenten angepasst | Laut Agent: `gen_ble_docs.py --check` Exit 0, `check_experiments.py` Exit 0 (0 Fehler, 8 Warnungen, 1 Hinweis wie vorher), `mkdocs build --strict` Exit 0, `spec.DL_CAPACITY_RECORDS` = 158340. **Von mir weder nachgeprüft noch gegengelesen** |
+| `tests/ble/`: `test_datalog.py`, `test_datalog_reset.py` angepasst, **neu `test_datalog_time.py`** (Sitzungen A bis D mit vorgetäuschter Uhr), `minitest/spec.py` (`phyphox_event()`), `minitest/ble.py` (`smp_reset()` dorthin verschoben), `run_all.py`, `make_report.py`, `README.md` | von einem Sonnet-Agenten | Laut Agent: `py_compile`, `--help`, Prüflogik gegen künstliche Daten und ein eigenes Software-Modell des Loggers. **Kein Lauf gegen ein Gerät, von mir nicht gegengelesen** |
+| `tools/rtt_log.py` | beendet den Logger jetzt mit einem Tastendruck statt ihn abzuschießen | Aufzeichnung ohne `--reset` über 50 s lief damit. Mit `--reset` kommen nur die ersten Sekunden nach dem Reset an (Ursache nicht geklärt) – für ein längeres Log erst `nrfjprog --reset`, dann ohne `--reset` anhängen. Der Hinweis steht im Kopf des Skripts |
+| Test-Füllung (`0x7E`, nur Test-Build) | stellt die Logger-Uhr vor, wenn sie noch nicht so lange läuft wie die Füllung zurückreicht | gebaut und geflasht, danach nicht eigens geprüft |
+
+**Als Nächstes, in dieser Reihenfolge:**
+
+1. **Unit-Tests am Board:** `python tests/unit/run_on_board.py` (flasht nacheinander sieben Test-Apps,
+   Exit-Code 0 nur wenn alle bestehen). Erwartet: 7 Apps bestanden; die Zahl der Tests ist durch die
+   neuen Fälle höher als die 78 vom Vormittag.
+2. **Firmware mit Bootloader flashen:** `python tools/flash_v2.py --allow-dev-key` (nimmt
+   `build_v2_fota`; Name im UICR bleibt). Danach Stromversorgung/Advertising prüfen
+   (`python tools/fota_update.py --board A50 --list`).
+3. **Datalog-Tests am Board:**
+   `python tests/ble/run_all.py --board A50 --only datalog,datalog-reset,datalog-time`.
+   Der neue Test macht vier Resets per SMP und dauert 4–8 Minuten. Worauf der Agent beim ersten Lauf zu
+   achten bittet: Toleranz `TOL_S` = 5 s und Startzeit nach Reset `BOOT_MAX_S` = 8 s sind geschätzt;
+   Sitzungsgrenzen werden bei 2 × Intervall bis 2 × Intervall + 3 s erwartet; ein ausgefallener
+   Messpunkt sieht für den Test wie eine Sitzungsgrenze aus. Schlägt etwas fehl, zuerst entscheiden,
+   ob der Test oder die Firmware falsch liegt – der Test ist ungeprüft.
+4. **Ganzer Testlauf:** `python tests/ble/run_all.py --board A50` (Vergleich mit dem Lauf vom Vormittag:
+   device-info 20/20, config 66/66, bmp581 15/15, hdc1080 10/10, lsm6dsr 34/34, datalog 28/28,
+   datalog-reset 10/10, stcc4 8 ok + 1 Fehlschlag wegen fehlender Kalibrierung).
+5. **Doku der Agenten gegenlesen**, vor allem `docs/module/datalog.md` und die Datalog-Teile der YAML,
+   dann `python tools/gen_ble_docs.py --check`, `python tools/check_experiments.py`,
+   `python -m mkdocs build --strict` selbst laufen lassen.
+6. **Diesen Plan nachziehen:** Übersichtstabelle oben (steht noch überall auf 🟡), Entscheidungslog am
+   Ende (BMP581 ohne Zephyr-Treiber, `recycled`-Korrektur, Test-Option für das Update, Datalog-Format 2),
+   Tabelle „Protokolländerungen“ (Kapazität 158 340, Zeit im Ereignis wird ausgewertet, Zeitachse beim
+   Auslesen über Neustarts).
+7. Kleinigkeiten, die der Doku-Agent bewusst liegen ließ: `docs/architektur.md` (Diagramm ohne
+   `time_sync_chan`), `docs/experimente.md` Zeile 38 („sobald der Datalogger umgesetzt ist“),
+   `docs/index.md` Zeile 14, `docs/zustandsautomat.md` Zeile 106, `docs/sensor-hinzufuegen.md` Zeile 159
+   (dort steht noch, `tests/unit/` sei leer bzw. nie gelaufen). `gen_ble_docs.py` zeigt den neuen
+   YAML-Schlüssel `control.run.event_frame` nicht an.
+8. Aufräumen nur nach Rückfrage (Sciebo): `build_v2/VERSION.orig`, die Test-Builds `build_v2_fota_201`,
+   `build_v2_fota_202nc`, `build_v2_dbgtest`. Committet ist nichts.
+
+**Offen, nur mit dem Nutzer:**
+
+- **In phyphox prüfen, ob die Zeit ankommt** (wichtigster offener Punkt des neuen Formats). Mit einem
+  Debug-Build: Experiment starten, im RTT-Log muss `wall-clock time known` erscheinen
+  (`nrfjprog --reset`, dann `python tools/rtt_log.py --build <Ordner> --seconds 60`). Bisher ist das nur
+  mit meinem Skript gezeigt, das die 17 Byte so baut, wie die phyphox-Arduino-Bibliothek sie liest –
+  Android und iOS sind ungeprüft.
+- Experiment `Datalog_Readout`: Achse mit Datum/Uhrzeit; dabei klären, wie phyphox NaN im Graphen
+  zeichnet (davon hängt ab, ob ein Trenn-Record zwischen Sitzungen sinnvoll ist).
+- Unverändert aus der Liste weiter oben: Strommessung mit dem PPK2, Experimente in phyphox,
+  STCC4-Kalibrierung, Verbindungsparameter mit iOS/Android, BTHome mit Home Assistant, Update mit dem
+  Device Manager am Handy.
+
+**Nicht getestet am neuen Format:** Stromausfall beim Schreiben (beschädigter Slot/Kopf), mehr als drei
+Sitzungen im Log, Überlauf von Sequenz- oder Sitzungsnummer, Gang der Uhr über Tage, Stromaufnahme.
+
+#### Fortsetzung am Nachmittag (2026-11-11, ab 15:30 Uhr)
+
+> **Nachtrag 2026-11-12:** Die Punkte 1 bis 4 der Liste „Als Nächstes“ am Ende dieses Abschnitts sind
+> erledigt, siehe Sitzung 5. Überholt sind hier: „Ursache nicht geklärt“ beim Vorfall (der Weg ist
+> gefunden: SWD-Takt), die Folgerung „nur an Boards mit bekannter Seriennummer“ (die Werkzeuge lehnen das
+> Entsperren jetzt ab), die Erklärung der Abbrüche mit dem vollen RTT-Puffer, die Vermutung
+> „Supervision-Timeout“ und die Vermutung zum Fehlschlag von `datalog-reset`.
+
+**Vorfall: Board A50 war komplett gelöscht (interner Flash und UICR, also auch der Gerätename).**
+
+- Bemerkt um 15:45 Uhr beim Untersuchen eines Unit-Tests, der kein Ergebnis lieferte: Flash ab 0x0 und
+  UICR (0x10001000 bis 0x10001210) lasen sich als 0xFF, die CPU stand im Lockup. FICR war in Ordnung.
+- **Ich habe keinen Löschbefehl abgesetzt.** Gelaufen waren bis dahin nur: `nrfjprog --program …
+  --sectorerase --verify --reset`, `--reset`, `--run`, `--memrd`, `JLinkRTTLogger` (über
+  `run_on_board.py` und von Hand) und `taskkill /F` auf den Logger.
+- Zeitpunkt: zwischen 15:43 Uhr (Logger las noch 4095 Byte Testausgabe aus dem RAM) und dem nächsten
+  Logger-Start etwa eine Minute später. Beide Male hatte ich den Logger von Hand gestartet, direkt nachdem
+  ich eine vorige Instanz mit `taskkill /F` beendet hatte.
+- **Ursache nicht geklärt.** Der einzige mir bekannte Weg, auf dem die beteiligten Werkzeuge Flash und
+  UICR zusammen löschen, ist das „Entsperren“ (Mass Erase) der J-Link-Software, wenn sie den Chip für
+  gesperrt hält. Belegt ist das nicht. Drei weitere Logger-Starts nach demselben Muster haben nichts
+  gelöscht.
+- **Auskunft des Nutzers (2026-11-11):** In der Zeit ging kurz eine Meldung von J-Link auf; er hat sie
+  bestätigt, weiß aber nicht mehr, was darin stand. Das passt zum Entsperr-Dialog („Device is secured –
+  unlock?“, Bestätigen löst den Mass Erase aus), ist aber kein Beleg: Der Wortlaut ist nicht bekannt.
+  Offen bleibt auch, warum die J-Link-Software den Chip für gesperrt gehalten haben sollte.
+- **Regel daraus:** Geht während eines Laufs mit `run_on_board.py`, `rtt_log.py` oder `JLinkRTTLogger`
+  eine J-Link-Meldung auf: **nicht bestätigen**, erst lesen. „Unlock“/„Unsecure“ löscht Flash und UICR.
+- **Behoben:** `python tools/flash_v2.py --allow-dev-key --serial A50` (15:49 Uhr). UICR danach
+  `00410032 FFFFFFFF`, genau wie laut `tools/flash_v2_history.csv` vorher. `fota_update.py --list`:
+  Slot 0 = 2.0.0 aktiv und bestätigt, Name `phyphox:mini A50`. Der externe Flash (Datalog, Slot 1 mit
+  einem alten Testimage 2.0.2) war nicht betroffen.
+- **Folgerung, bis die Ursache klar ist:** `tests/unit/run_on_board.py` und `tools/rtt_log.py` nur an
+  Boards benutzen, deren Seriennummer bekannt ist (sie lässt sich mit `flash_v2.py --serial` neu
+  schreiben). Nicht an einem Stapel ausgelieferter Boards.
+
+**Unit-Tests am Board (Schritt 1): alle 88 Tests bestanden.**
+
+| Test-App | Ergebnis |
+|----------|----------|
+| `app_sm` | 16 von 16 |
+| `app_time` | 13 von 13 |
+| `battery` | 5 von 5 |
+| `bthome` | 7 von 7 |
+| `datalog_record` | 19 von 19 |
+| `events` | 3 von 3 |
+| `sensor_config` | 25 von 25 |
+
+- Einschränkung: Der Sammellauf selbst endete **nicht** mit Exit-Code 0. `bthome` lieferte dort kein
+  Ergebnis (bestanden erst im Einzellauf), und bei `datalog_record` brach die Aufzeichnung zweimal nach
+  4095 Byte ab. Die vollständige Ausgabe von `datalog_record` (4971 Byte, mit
+  `PROJECT EXECUTION SUCCESSFUL`) stammt aus einem von Hand gestarteten Logger.
+- Grund für die Abbrüche: Die Ausgabe von `datalog_record` ist mit 19 Tests größer als der RTT-Puffer
+  (4096 Byte). Die App wartet dann mit vollem Puffer auf den Logger. Der Logger hängt sich in diesem
+  Zustand nicht zuverlässig an: mal beendet er sich sofort, mal liest er 0 Byte, mal alles. Warum, ist
+  nicht geklärt.
+- Geändert an `tests/unit/run_on_board.py`: übergibt dem Logger die Adresse des RTT-Blocks, beendet ihn
+  mit einem Tastendruck statt ihn abzuschießen, und wertet ein Ergebnis nur, wenn die Endmarke das
+  Letzte im Log ist (vorher zählte die liegengebliebene Ausgabe des vorigen Tests als „bestanden“).
+  `tests/unit/build_for_board.sh` legt dazu je Test `build_ut_hex/<name>.rtt_addr` ab. **Der geänderte
+  Runner hat noch keinen vollständigen Lauf bestanden** – der einzige Versuch (`datalog_record`) lieferte
+  kein Ergebnis.
+- Offen: Runner zuverlässig machen (Idee: RTT-Puffer der Test-Apps auf 8192 Byte, damit keine App vor
+  dem Anhängen des Loggers blockiert).
+
+**BLE-Tests gegen A50 (Schritte 3 und 4), Firmware 2.0.0 aus `build_v2_fota` mit Format 2:**
+
+| Lauf | Ergebnis |
+|------|----------|
+| `run_all.py --board A50 --only datalog,datalog-reset,datalog-time` (erster Lauf) | datalog 32/32, datalog-reset 11/11, datalog-time 24 ok, 1 Fehlschlag. Exit-Code 1 |
+| `run_all.py --board A50` (alles, nach der Korrektur am Zeittest) | device-info 20/20, config 66/66, bmp581 15/15, hdc1080 10/10, datalog 32/32, **datalog-time 25/25**; stcc4 8 ok, 1 Fehlschlag (380 ppm fest, wie am Vormittag); **lsm6dsr 32 ok, 2 Fehlschläge; datalog-reset 10 ok, 1 Fehlschlag**. Exit-Code 1 |
+| `run_all.py --board A50 --only lsm6dsr,datalog-reset` (Wiederholung) | lsm6dsr 34/34, datalog-reset 11/11. Exit-Code 0 |
+
+- **Fehlschlag im Zeittest (erster Lauf): lag am Test.** Erwartet waren höchstens 6,8 s Pause im Log,
+  während das Handy verbunden war, im Log standen 7 s. Das Board schrieb den ersten Datensatz 3,6 s nach
+  dem `disconnect()` des PCs. Vermutung: Es bemerkt das Verbindungsende erst mit dem Supervision-Timeout
+  (2,5 s). Nicht gemessen. Die Obergrenze dieser Prüfung enthält jetzt `TOL_S`, wie die Prüfung davor.
+- Was der Zeittest am Board gezeigt hat: Sitzung A liegt 3600 s vor ihrer wirklichen Lage, auch die
+  Datensätze vor Ankunft der Zeit; B liegt 2 s vor C; Altersfilter 1 min liefert 30 von 42 Datensätzen
+  und keinen aus A; ohne Zeit folgen die Sitzungen mit je 2 s Abstand; alle früheren Datensätze kommen
+  beim zweiten Abruf unverändert.
+- **Zwei Fehlschläge, die sich nicht wiederholt haben – Ursache offen:**
+  - `lsm6dsr`: bei 3332 Hz kamen 2503,5 Hz an, bei 6667 Hz 2378,4 Hz. In der Wiederholung 3674 und
+    7348 Hz. Verworfene Notifications meldete der Lauf nicht. Vermutung: Das Verbindungsintervall von
+    15 ms wurde in dem Lauf nicht wirksam. Das tatsächliche Intervall loggt der Test nicht.
+  - `datalog-reset`: 10 s statt 2 bis 5 s zwischen dem letzten Datensatz vor und dem ersten nach dem
+    Reset. In zwei anderen Läufen 2 s. Kein Datensatz ging verloren. Vermutung: Das erste Lesen der
+    Sensoren nach dem Start lief in die Wartezeit von 10 s (`CONFIG_PHYFOB_SENSOR_READ_TIMEOUT_S`).
+    Nicht untersucht; dafür braucht es ein RTT-Log des Starts.
+
+**Doku (Schritte 5 und 7):**
+
+- Gegengelesen gegen den Code: in `docs/module/datalog.md` die Abschnitte Datenformat, Speicher, Ring,
+  Zeit, Aufzeichnen, Auslesen, Messungen; die Datalog- und Run-Control-Teile der YAML; die Änderungen
+  in `docs/events.md` und `docs/architektur.md`. Nachgerechnet: 389 × 406 = 157 934, Laufzeiten bei 30 s
+  und 300 s.
+- Korrigiert: Ein neuer Segmentkopf entsteht, wenn die Sensor-Work-Queue nicht rechtzeitig antwortet,
+  nicht wenn „alle Sensoren ausfallen“ (dann entsteht ein Datensatz mit lauter Sonderwerten). Der Fehler
+  stammte aus meinem Faktenblatt für den Agenten. Kopf der YAML: Der Teststand nannte nur den Datalog.
+- Veraltete Stellen berichtigt: `docs/index.md` („nichts auf Hardware getestet“), `docs/experimente.md`,
+  `docs/zustandsautomat.md`, `docs/sensor-hinzufuegen.md`; `time_sync_chan` im Diagramm von
+  `docs/architektur.md`.
+- Selbst ausgeführt, alle Exit-Code 0: `python tools/gen_ble_docs.py --check`,
+  `python tools/check_experiments.py` (18 Experimente, 0 Fehler, 8 Warnungen, 1 Hinweis),
+  `python -m mkdocs build --strict`.
+- **Nicht gegengelesen:** `tools/README.md`, `tests/ble/README.md`, `docs/module/ble.md`, in
+  `docs/module/datalog.md` die Abschnitte Befehle, BTHome, Stromsparen. Den Code der BLE-Tests des
+  Agenten habe ich laufen lassen, aber nicht durchgesehen. `gen_ble_docs.py` zeigt den YAML-Schlüssel
+  `control.run.event_frame` weiterhin nicht an.
+
+**Zustand von Board A50 am Ende:** Firmware 2.0.0 (`build_v2_fota`, Format 2, Entwicklungsschlüssel),
+aktiv und bestätigt; in Slot 1 ein altes Testimage 2.0.2. Datalog läuft mit Maske 0x0F und 300 s. Im Log
+stehen die Datensätze der Tests.
+
+**Als Nächstes:**
+
+1. **Löschen durch den J-Link-Dialog verhindern** (siehe Vorfall oben): herausfinden, warum der Dialog
+   kam (Verdacht: Logger-Start direkt nach einem hart beendeten Logger), und ob sich der Dialog für
+   `JLinkRTTLogger` abschalten lässt. Bis dahin die RTT-Werkzeuge nur an Boards benutzen, deren
+   Seriennummer notiert ist, und J-Link-Meldungen nicht ungelesen bestätigen.
+2. **`tests/unit/run_on_board.py` zuverlässig machen.** Idee: RTT-Puffer der Test-Apps in
+   `tests/unit/rtt.conf` auf 8192 Byte, damit keine App vor dem Anhängen des Loggers blockiert. Danach
+   ein vollständiger Lauf mit Exit-Code 0.
+3. **Die beiden nicht wiederholten Fehlschläge untersuchen** (LSM6DSR bei hohen Raten, 10 s nach dem
+   Reset). Für den zweiten: Debug-Build, `nrfjprog --reset`, RTT-Log der ersten 15 s.
+4. Im Zeittest das tatsächliche Verbindungsende am Gerät belegen (RTT) oder die Toleranz begründen.
+5. Mit dem Nutzer: Zeit aus der phyphox-App (Android, iOS), Zeitachse in `Datalog_Readout`, Strommessung,
+   STCC4-Kalibrierung, Device Manager, Home Assistant (unverändert, siehe oben).
+6. Aufräumen nur nach Rückfrage: `build_v2/VERSION.orig`, `build_v2_fota_201`, `build_v2_fota_202nc`,
+   `build_v2_dbgtest`. Committet ist nichts.
 
 ### Sitzung 3 (2026-11-10, abends) – was dazukam
 
@@ -45,7 +626,7 @@ in `build_ut_hex/` (generiert, nicht im Repo). In der `.config` nachgesehen: `CO
 `CONFIG_SEGGER_RTT_MODE_BLOCK_IF_FIFO_FULL=y`. **Ungeprüft:** ob die Ausgabe am Gerät wirklich im
 RTT Viewer ankommt. Ablauf siehe Hardwaretests Nr. 16.
 
-### Das Wichtigste in fünf Sätzen
+### Das Wichtigste in fünf Sätzen (Stand vor Sitzung 4 – Satz 1 und 2 sind überholt, siehe oben)
 
 1. **Kein einziger Teil von v2 ist auf einem Gerät gelaufen.** Es gab keine Hardware. „Fertig“
    heißt in dieser Sitzung höchstens: geschrieben und fehlerfrei gebaut.
@@ -61,32 +642,34 @@ RTT Viewer ankommt. Ablauf siehe Hardwaretests Nr. 16.
 
 ### Übersicht
 
+Stand der Spalte „Was fehlt“: 2026-11-11 abends (nach Sitzung 4).
+
 | Schritt | Stand | Was fehlt bis „fertig“ |
 |---------|-------|------------------------|
 | A1 Bestandsaufnahme | 🔧 | Messskript und Tabellenvorlage da; alle Messungen und der Testlauf fehlen (Hardware) |
 | A2 Workspace | 🟡 | `west init`/`west update` nie ausgeführt (nur Bau gegen das installierte SDK) |
-| A3 Board | ✅ | baut, Knoten stehen in `zephyr.dts`; Pins und Flash-Layout am Gerät prüfen |
+| A3 Board | ✅ | läuft auf Board A50: alle vier Sensoren, externer Flash, MCUboot mit Slot 1 im externen Flash (Sitzung 4) |
 | A4 CI | 🟡 | Workflow geschrieben, **nie auf GitHub gelaufen**; siehe „Unit-Tests und CI“ weiter unten |
-| B1 zbus | 🟡 | Test nie gelaufen |
-| B2 Zustandsautomat | 🟡 | Tests nie gelaufen |
-| B3 Zeitbasis | ✅ | kein Abnahmekriterium im Plan; Code da, ungetestet |
-| C1 Sensor-Schnittstelle | ✅ | kein Abnahmekriterium im Plan; Code da, ungetestet |
-| C2 BMP581 | 🟡 | Hardwaretest; weicht vom Plan ab (Entscheidungslog) |
-| C3 LSM6DSR | 🟡 | Hardwaretest; **größtes Risiko** (FIFO, Zeitstempel) |
-| C4 HDC1080 | 🟡 | Hardwaretest; die Ursache des 15-ms-Fehlers ist **nicht** geklärt |
-| C5 STCC4 | 🟡 | Hardwaretest; ein Wert im Treiber ungeprüft (FRC-Offset) |
-| C6 Batterie | 🟡 | Hardwaretest (Spannung plausibel? Ruhestrom mit SAADC?); Schwelle „unter Last“ nur grob umgesetzt |
-| D1 GATT | 🟡 | Hardwaretest mit phyphox |
-| D2 Verbindungsparameter | 🟡 | Hardwaretest, Strommessung |
-| D3 Advertising/BTHome | 🟡 | Hardwaretest; Extended Advertising nicht untersucht, andere Lösung gewählt |
-| D4 Device Settings | 🟡 | Hardwaretest; Experiment `Set_Device_Name` nicht auf `0x03` umgestellt |
-| E1 Settings | 🟡 | Hardwaretest (NVS auf externem Flash, Übernahme der v1-Einstellungen) |
-| E2 Datalogger | 🟡 | Hardwaretest; Test „Log überlebt Reset“ nicht geschrieben |
-| E3 FOTA | 🟡 | baut mit MCUboot; **nichts getestet**; eigener Signierschlüssel fehlt. Anleitung (`docs/firmware-update.md`) seit Sitzung 3 da, unerprobt; phyphox kann kein Update anstoßen (recherchiert) |
-| E4 SWD-Umstieg | 🟡 | `tools/flash_v2.py` seit Sitzung 3 da, **nur im Probelauf gelaufen**. Offen: Test am Gerät, Checkliste „was später nur per SWD änderbar ist“ (Schlüssel!), Umgang von v2 mit den v1-Altdaten im externen Flash |
+| B1 zbus | 🟡 | Unit-Test `events` am Board 3/3 (2026-11-11); auf `native_sim` nie gelaufen |
+| B2 Zustandsautomat | 🟡 | Unit-Test `app_sm` am Board 16/16; auf `native_sim` nie gelaufen. Die Advertising-Schleife aus Sitzung 4 fand der Test nicht |
+| B3 Zeitbasis | ✅ | Unit-Test `app_time` am Board 13/13, darunter die Zeit aus dem phyphox-Ereignis |
+| C1 Sensor-Schnittstelle | ✅ | Unit-Test `sensor_config` am Board 25/25; BLE-Test `config` 66/66 |
+| C2 BMP581 | 🟡 | BLE-Test 15/15 an A50. Ohne Zephyr-Treiber (Entscheidungslog 2026-11-11). Offen: Strom im Deep-Standby |
+| C3 LSM6DSR | 🟡 | BLE-Test 34/34 an A50, Zeitstempel gegen die PC-Uhr geprüft. In einem von drei Läufen kamen 3332 und 6667 Hz nur mit rund 2400 Hz an – nicht wiederholt, Ursache offen |
+| C4 HDC1080 | 🟡 | BLE-Test 10/10 an A50, auch mit angefordertem 15-ms-Intervall. Die Ursache des Fehlers in v1 ist **nicht** geklärt |
+| C5 STCC4 | 🟡 | BLE-Test 8 ok, 1 Fehlschlag (A50 liefert fest 380 ppm, Sensor unkalibriert). Kalibrierung in v2 ungetestet; FRC-Offset im Treiber ungeprüft |
+| C6 Batterie | 🟡 | Unit-Test `battery` 5/5; am Board 3,15–3,28 V im Log. Ruhestrom mit SAADC nicht gemessen |
+| D1 GATT | 🟡 | BLE-Tests `device-info` 20/20, `config` 66/66 an A50. Mit phyphox ungeprüft |
+| D2 Verbindungsparameter | 🟡 | nur über die Tests mitgelaufen; mit Handy und Strommessung ungeprüft |
+| D3 Advertising/BTHome | 🟡 | Endlosschleife im Advertising in Sitzung 4 gefunden und behoben; Unit-Test `bthome` 7/7. BTHome mit Home Assistant ungeprüft |
+| D4 Device Settings | 🟡 | Hardwaretest; Experiment `Set_Device_Name` ist auf `0x03` umgestellt (Experimente-Repo, Branch `rework`), am Gerät ungetestet |
+| E1 Settings | 🟡 | Datalog-Einstellungen überstehen den Reset (Test `datalog-reset`). Übernahme der v1-Einstellungen ungetestet |
+| E2 Datalogger | 🟡 | **Format 2 mit Zeitabgleich eingebaut.** An A50: `datalog` 32/32, `datalog-reset` 11/11 (in einem von drei Läufen 10 s Sprung nach dem Reset, offen), `datalog-time` 25/25. Offen: Zeit von der echten phyphox-App, Stromausfall beim Schreiben, Stromaufnahme |
+| E3 FOTA | 🟡 | an A50 gezeigt: Update per Funk 2.0.0 → 2.0.1, Rückfall bei unbestätigtem Image, Sperre bei laufender Messung. Offen: eigener Signierschlüssel, Device Manager am Handy, Sperre bei schwacher Batterie |
+| E4 SWD-Umstieg | 🟡 | `tools/flash_v2.py` dreimal an A50 gelaufen, einmal mit `--serial` auf dem gelöschten Board. Offen: Umstieg eines echten v1-Boards (Altdaten im externen Flash), Checkliste „nur per SWD änderbar“ |
 | F1/F2 Energie | 🔧 | einzelne Maßnahmen im Code; nichts gemessen |
-| G1 Unit-Tests | 🟡 | sieben Test-Apps geschrieben und für das Board übersetzt, **keine je ausgeführt**; Datalog-Ring mit emuliertem Flash und Sensor-Emulatoren fehlen |
-| G2 BLE-Tests | 🟡 | seit Sitzung 3 nach `tests/ble/` verschoben und an v2 angepasst, neue Tests `test_config.py`, `test_datalog_reset.py`; **nie gegen ein Gerät gelaufen**; FOTA-Rückfall-Test fehlt |
+| G1 Unit-Tests | 🟡 | sieben Test-Apps, 88 Tests, am Board alle bestanden. `run_on_board.py` läuft seit 2026-11-12 in einem Zug durch (Exit-Code 0, zwei Läufe). Auf `native_sim` und in der CI nie gelaufen; Datalog-Ring mit emuliertem Flash und Sensor-Emulatoren fehlen |
+| G2 BLE-Tests | 🟡 | neun Tests gegen A50 gelaufen, neu `test_datalog_time.py`. Die Fehlschläge vom 2026-11-11 und 12 lagen bis auf einen am Test oder am PC und sind behoben; der an `lsm6dsr` trat nicht wieder auf (siehe Sitzung 5). Ein Gesamtlauf mit Exit-Code 0 am 2026-11-12. `stcc4` schlägt fehl, wenn der Sensor an der Untergrenze von 380 ppm steht (Kalibrierung offen). Rückfall-Test für das Update nur über `tools/fota_update.py` |
 | H0 Experimente prüfen | 🟡 | Skript läuft lokal gegen die v2-YAML (18 Experimente, 0 Fehler, 8 Warnungen); CI-Lauf fehlt |
 | H1/H2 | ⬜ | nicht begonnen |
 | I1 Doku-Gerüst | 🟡 | Doxygen nie ausgeführt (nicht installiert); GitHub Pages fehlt |
@@ -251,7 +834,9 @@ Gerätename im UICR weg). Für Logausgaben über RTT den Debug-Build nehmen
     kein Bluetooth): `source tools/env.sh`, dann `tests/unit/build_for_board.sh` (baut alle sieben
     nach `build_ut_hex/`; nach Code-Änderungen neu bauen). Je Test:
     `nrfjprog --family NRF52 --program build_ut_hex/<name>.hex --sectorerase --verify --reset`,
-    dann den J-Link RTT Viewer öffnen – die App wartet auf den Viewer und gibt dann aus. Am Ende
+    dann ~~den J-Link RTT Viewer öffnen~~ (seit 2026-11-12: `python tests/unit/run_on_board.py`
+    flasht und liest selbst; SEGGER-Programme können das Board löschen, siehe Sitzung 5) – die App
+    wartet auf einen RTT-Leser und gibt dann aus. Am Ende
     steht „PROJECT EXECUTION SUCCESSFUL“ oder „FAILED“. Eine Test-App ersetzt die Firmware auf dem
     Board (der Name im UICR bleibt); danach die Firmware wieder flashen. Rechne mit roten Tests in
     `app_sm` und `sensor_config`: Die Erwartungswerte sind von Hand abgeleitet.
@@ -983,7 +1568,9 @@ Zielgruppe: **mittelguter Programmierer**, der Zephyr nicht im Detail kennt.
 
 ## Anhang: Protokolländerungen v1 → v2
 
-Stand: so im Code der Sitzungen 1 und 2 umgesetzt, **nichts davon am Gerät oder mit phyphox erprobt**.
+Stand: so im Code der Sitzungen 1 und 2 umgesetzt; die Datalog-Zeilen und die Zeile zu `cddf0004` sind am
+2026-11-11 auf das Format 2 gebracht. Seit Sitzung 4 laufen die BLE-Tests gegen ein Board (A50),
+**mit phyphox ist nichts davon erprobt**.
 `phyfob-interface.yaml` ist in Sitzung 2 nachgezogen worden; die Spalte „betroffene Experimente“ beruht auf
 einem Lauf von `tools/check_experiments.py` gegen die damalige v1-YAML und auf dem Lesen des Codes, nicht auf
 einem Test. Der Lauf gegen die v2-YAML (Sitzung 3: 0 Fehler, 8 Warnungen) ist in die Spalte noch nicht eingearbeitet.
@@ -998,12 +1585,12 @@ einem Test. Der Lauf gegen die v2-YAML (Sitzung 3: 0 Fehler, 8 Warnungen) ist in
 | `cddf1021` Geräteinfo (neu) | – | read: Protokollversion (2), Firmware major/minor/patch, verworfene Notifications (uint32) | Plan D1; der Plan schlug `cddf0001` vor, das ist aber die UUID des Run-Control-Service | – |
 | `cddf1022` Befehl `0x01` | jeder Wert übernommen | abgelehnt, wenn min < 7,5 ms, min > max oder Timeout < 100 ms | Eingaben prüfen | `01090A000A`, `010C0C000A` (IMU_int*) bleiben gültig |
 | `cddf1022` Befehl `0x02` (Name) | schreibt UICR, startet neu | speichert über Settings, **kein Neustart**; Name gilt im Advertising ab der nächsten Trennung | Plan D4 | `Set_Device_Name`: Verhalten nach dem Schreiben ändert sich |
-| `cddf1022` Befehl `0x03` (neu) | – | Name in normaler Reihenfolge, 1–8 Zeichen; 0 Zeichen = Standardname | Plan D4 | `Set_Device_Name` noch nicht umgestellt |
+| `cddf1022` Befehl `0x03` (neu) | – | Name in normaler Reihenfolge, 1–8 Zeichen; 0 Zeichen = Standardname | Plan D4 | `Set_Device_Name` umgestellt (Branch `rework`): schreibt `03` + 4 Zeichen, Zurücksetzen = `03` allein; am Gerät ungetestet |
 | Gerätename | endet auf `\n` | ohne `\n` | Schwachstelle 6 | Namensfilter `phyphox:mini` passt weiter; `ble_ota_flasher` nicht geprüft |
 | Verbindungsparameter | Firmware fordert nichts an | Firmware fordert ~5 s nach dem Verbinden bzw. 1 s nach einem Config-Write selbst an: 7,5–15 ms / 15–30 ms / 30–50 ms mit Latenz 9, Timeout 4 s | Plan D2 | alle; `0x01` auf `cddf1022` hat bis zum Verbindungsende Vorrang |
-| Datalog: Start mit anderer Sensorauswahl | löscht das Log | Log bleibt; fehlende Werte kommen beim Auslesen als NaN | jeder Record trägt seine eigene Maske | `Datalog_Readout` muss NaN vertragen – ungeprüft |
-| Datalog: Speicher | 32 640 Records, bei jedem Neustart gelöscht | rechnerisch 99 450 Records (390 Sektoren × 255), übersteht Neustart | Schwachstelle 7, Plan E2 | – |
-| Datalog: Zeitachse | Sekunden seit Boot | „Logger-Uhr“, läuft nach einem Neustart eine Sekunde nach dem letzten Record weiter; Pausen ohne Strom sind nicht sichtbar | keine Echtzeituhr | Zeitachse in `Datalog_Readout` über Neustarts hinweg nur scheinbar lückenlos |
+| Datalog: Start mit anderer Sensorauswahl | löscht das Log | Log bleibt; fehlende Werte kommen beim Auslesen als NaN | im Record steht für einen fehlenden Wert ein Sonderwert | `Datalog_Readout` muss NaN vertragen – ungeprüft |
+| Datalog: Speicher | 32 640 Records, bei jedem Neustart gelöscht | höchstens 158 340 Records (390 Sektoren × 406, 10 Byte je Record); jeder zusätzliche Segmentkopf kostet 3 Records; übersteht Neustart. Am Board nach Ringumlauf 158 061 ausgelesen | Schwachstelle 7, Plan E2; Format 2 | – |
+| Datalog: Zeitachse | Sekunden seit Boot | Sekunden relativ zum Start der Messung. Laufende Sitzung genau. Frühere Sitzungen an ihrem wirklichen Abstand, wenn sie und die auslesende Sitzung die Zeit von phyphox kannten; sonst lückenlos vor der folgenden Sitzung | keine Echtzeituhr; die Zeit kommt aus dem phyphox-Ereignis | `Datalog_Readout`: Zeitachse kann große Lücken haben; Achse mit Datum fehlt |
 | Datalog: Ausleseformat | int32 + float32 je Maskenbit | unverändert | Kompatibilität | – |
 | Datalog `cddf1011`: unbekannter Befehl / Maske > 0x0F | ignoriert | ATT-Fehler 0x13 | Eingaben prüfen | – |
 | BTHome-Burst | Name fehlt im Advertising, SMP-UUID bleibt im Scan Response | Name steht im Scan Response, SMP-UUID fehlt währenddessen | Plan D3 | – |
@@ -1020,6 +1607,7 @@ einem Test. Der Lauf gegen die v2-YAML (Sitzung 3: 0 Fehler, 8 Warnungen) ist in
 | FOTA: Puffergröße (MCUmgr) | 2475 Byte, nicht abfragbar | 1230 Byte, über „MCUmgr parameters“ abfragbar | RAM; Wert aus der NCS-Standardkonfiguration | Clients, die die Größe raten statt abfragen – ungeprüft |
 | Datalog: Auslesen (`0x02`) | auch ohne laufende Messung | nur während einer laufenden Messung (`0x01` auf `cddf0004`), sonst kommt nichts | der Start der Messung ist die Zeit-Null der Zeitstempel | phyphox: keine (schreibt nur bei laufender Messung); eigene Skripte müssen zuerst starten |
 | Datalog: BTHome ohne Messwert | (v1 nicht geprüft) | liefert in einem Takt kein Sensor einen Wert, wird nichts gesendet | eine Nachricht ohne Werte hieße „Burst beenden“ | – |
+| Run-Control `cddf0004`: Zeit im Ereignis | nur Byte 0 ausgewertet | aus dem 17-Byte-Ereignis von phyphox wird die Systemzeit gelesen (int64, ms, big endian; little endian wird auch angenommen) und dem Datalogger übergeben. Nur die erste Zeit seit dem letzten Neustart zählt. Ein Schreibzugriff mit 1 Byte gilt weiter | Zeitabgleich des Datalogs | alle – **mit der echten App ungeprüft** (Layout aus der phyphox-Arduino-Bibliothek) |
 
 ---
 
@@ -1077,3 +1665,14 @@ einem Test. Der Lauf gegen die v2-YAML (Sitzung 3: 0 Fehler, 8 Warnungen) ist in
 | 2026-11-10 | E4 | Flash-Skript verweigert Builds mit dem MCUboot-Entwicklungsschlüssel ohne `--allow-dev-key` | der Schlüssel ist später nur per SWD tauschbar; ein versehentlicher Rollout mit dem öffentlichen Schlüssel soll nicht passieren |
 | 2026-11-10 | E3 | Anleitung empfiehlt im Device Manager „Test only“, nicht „Test and Confirm“ | nur so entscheidet der Selbsttest der Firmware über die Bestätigung. Aus den READMEs der Nordic-Bibliotheken abgeleitet, unerprobt |
 | 2026-11-10 | E2 | Bekannt und **nicht** behoben: Ist die Befehlswarteschlange (4 Einträge) voll, geht ein Befehl verloren, obwohl der Schreibzugriff „ok“ meldet; ein „stop“ wartet hinter einem laufenden Auslesen; beim Auslesen gilt die aktuelle Sensorauswahl als Format, Werte außerhalb davon fehlen; die Test-Füllung setzt Zeiten vor dem Start auf 0 | geringe Auswirkung, Aufwand für später |
+| 2026-11-11 | C2 | BMP581 ganz ohne Zephyr-Treiber (`CONFIG_BMP581=n`), das Modul spricht den Sensor per Registerzugriff an. Ersetzt den Eintrag vom 2026-11-10 | der Treiber kann auf dem nRF52 keine Register schreiben (zwei RTIO-Aufträge, jeder mit eigener Startbedingung); am Board: Soft Reset schlug mit -14 fehl. `I2C_RTIO` ist damit aus dem Build |
+| 2026-11-11 | D3 | `recycled()` meldet „nicht verbunden“ nur nach einem echten Verbindungsende oder fehlgeschlagenen Verbindungsversuch (`link_down_pending`) | sonst Endlosschleife: Advertising stoppen gab ein Verbindungsobjekt frei und startete das Advertising neu. Am Board gefunden |
+| 2026-11-11 | E3 | Test-Option `CONFIG_PHYFOB_FOTA_TEST_NEVER_CONFIRM` (`app/overlays/fota_no_confirm.conf`) | Image, das sich nie bestätigt, um den Rückfall am Gerät zu zeigen. Nie in einem Release |
+| 2026-11-11 | E2 | **Datalog-Format 2:** 10-Byte-Records ohne Zeit und Maske, Segmentköpfe (30 Byte) mit Uhr, Intervall, Maske, Sitzung und Unix-Zeit. Ersetzt die 16-Byte-Records vom 2026-11-10 | 59 % mehr Records (158 340 statt 99 450) und Platz für die Echtzeit, ohne jeden Record zu vergrößern. Kein ausgeliefertes Gerät hat Format 1 |
+| 2026-11-11 | E2 | Abweichungen vom Konzept: Logger-Uhr läuft über Neustarts weiter; Sitzungen ohne Zeit liegen lückenlos vor der folgenden; kein Trenn-Record, keine Zahl undatierter Records auf `cddf1011`; der Kopf mit der Zeit wird sofort geschrieben; ein ausgelassener Takt beginnt immer einen neuen Kopf; beide Byte-Reihenfolgen der Zeit werden angenommen | einfacher im Auslesen (Vorausschau statt Vorlauf über das ganze Log); das Ausleseformat bleibt unverändert. Trenn-Record hängt davon ab, wie phyphox NaN zeichnet – offen |
+| 2026-11-11 | E2 | Nur die erste Zeit einer Sitzung zählt; die Drift des 32-kHz-Quarzes wird nicht korrigiert | ein Kopf je Sitzung statt einem je Verbindung. Drift nicht gemessen |
+| 2026-11-11 | E2 | Die Test-Füllung stellt die Logger-Uhr vor, statt Zeiten vor dem Start auf 0 zu setzen | im Format 2 ergibt sich die Zeit aus der Position; ein Abschneiden auf 0 ließ die Uhr auf 65 535 s springen |
+| 2026-11-11 | G1 | `run_on_board.py`: RTT-Adresse je Test, Logger per Tastendruck beenden, Ergebnis nur mit Endmarke am Schluss | die liegengebliebene Ausgabe des vorigen Tests zählte als „bestanden“. Der Runner ist damit noch nicht zuverlässig |
+| 2026-11-12 | G1 | RTT wird über `tools/jlink_rtt.py` gelesen (pylink, 1000 kHz, ein Hook lehnt das Entsperren ab), nicht mehr mit `JLinkRTTLogger` | bei 4000 kHz SWD hielt die J-Link-DLL den Chip in 1 von 150 Verbindungen für gesperrt und fragte nach dem Entsperren (= Mass Erase samt UICR); bei 3000 und 4000 kHz Lesefehler, bei 1000 und 2000 kHz keine. Neue Abhängigkeit: `pylink-square` |
+| 2026-11-12 | G1 | `run_on_board.py` vergleicht das UICR-Wort vor und nach dem Lauf (Exit-Code 2 bei Änderung) und wertet ab dem letzten Boot-Banner | ein gelöschtes Board soll sofort auffallen; der RTT-Puffer überlebt Reset und Flashen |
+| 2026-11-12 | G2 | `test_datalog_reset.py`: der letzte Sprung im Log gilt als Reset; `test_datalog_time.py`: Untergrenze der Anzahl mit `LINK_END_S` = 3,5 s; `smp_reset()` mit 90 s für das Verbinden; `runner.py` nennt die Stelle einer Ausnahme | vier Fehlschläge, die am Test oder am PC lagen: Pause während des Abrufs, Verbindungsende 3,1 s nach `disconnect()` (gemessen), Windows findet das Board teils erst nach 56 s |

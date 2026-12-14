@@ -43,8 +43,25 @@ west build -b phyfob/nrf52832 -d build_v2 --no-sysbuild app -- -DEXTRA_CONF_FILE
 ```
 
 [app/overlays/debug.conf](../app/overlays/debug.conf) schaltet Logging über SEGGER RTT ein
-(Ansicht mit dem J-Link RTT Viewer) und den Thread Analyzer, der die Stackgrößen misst.
+und den Thread Analyzer, der die Stackgrößen misst.
 Das kostet Strom und Flash. Ein solcher Build wird nie ausgeliefert.
+
+Das Log liest `python tools/rtt_log.py` (siehe [tools/README.md](../tools/README.md)).
+
+!!! danger "SEGGER-Programme können das Board löschen"
+    J-Link RTT Viewer, `JLinkRTTLogger`, J-Link Commander und Ozone fragen „Do you want to unsecure
+    the device?“, wenn sie den Chip für lesegeschützt halten. **Ja löscht den ganzen Chip**, auch den
+    Gerätenamen im UICR. Wer in dem Fenster einmal „Do not show this message again“ angekreuzt hat,
+    wird nicht mehr gefragt: Die Antwort von damals wird ohne Rückfrage wiederholt.
+
+    Am Board A50 hielt die J-Link-Software den Chip bei 4000 kHz SWD-Takt in 1 von 150 Verbindungen
+    fälschlich für gesperrt (gemessen am 12. November 2026, J-Link EDU Mini), und Speicherzugriffe
+    lieferten bei 3000 und 4000 kHz Fehler und gekippte Bits. Bei 1000 und 2000 kHz gab es keinen Fehler.
+    Am Tag davor wurde dasselbe Board so gelöscht.
+
+    Deshalb: `tools/rtt_log.py` statt der SEGGER-Programme benutzen (es lehnt die Frage ab und arbeitet
+    mit 1000 kHz). Wer doch ein SEGGER-Programm nimmt, stellt höchstens 1000 kHz ein und beantwortet
+    die Frage mit Nein. `nrfjprog` stellt die Frage nicht.
 
 Die Release-Konfiguration [app/prj.conf](../app/prj.conf) hat Logging, Konsole und UART aus.
 Den Debug-Build gibt es nur ohne Bootloader.
@@ -109,7 +126,9 @@ angeschlossen, Board mit Strom versorgt.
 python tools/flash_v2.py --dry-run          # nur Hex-Dateien prüfen und Befehle anzeigen
 python tools/flash_v2.py --allow-dev-key    # ein Board flashen, der Name bleibt
 python tools/flash_v2.py --serial A19       # neues Board: zusätzlich die Seriennummer schreiben
-python tools/flash_v2.py --loop             # viele Boards nacheinander
+python tools/flash_v2.py --serial AB19      #   … auch mit zwei Buchstaben
+python tools/flash_v2.py --loop             # viele Boards nacheinander, jedes behält seinen Namen
+python tools/flash_v2.py --loop --serial W01   # viele neue Boards: W01, W02, W03, …
 ```
 
 Das Skript arbeitet je Board diese Schritte ab und bricht beim ersten Fehler ab:
@@ -120,7 +139,9 @@ Das Skript arbeitet je Board diese Schritte ab und bricht beim ersten Fehler ab:
    `--eraseall`, `--recover` und `--chiperase` benutzt es nie, denn sie löschen den Namen.
 3. Es schreibt den Bootloader und die signierte Anwendung und vergleicht beide mit dem Flash-Inhalt.
 4. Mit `--serial` schreibt es die Seriennummer, wenn das Board noch keine hat. Eine vorhandene
-   Seriennummer ändert es nicht.
+   Seriennummer ändert es nicht. Die Seriennummer besteht aus ein oder zwei Buchstaben und einer
+   zweistelligen Nummer (`A19` → `0x00410013`, `AB19` → `0x41420013`). Zwei Buchstaben zeigt erst die
+   Firmware v2 an; v1 (und `flash.bat`) kennt nur einen Buchstaben und ließe den ersten weg.
 5. Es liest das UICR noch einmal und vergleicht es mit Schritt 1.
 6. Es löst einen Reset aus. Ohne ihn bliebe das Board stehen, weil `nrfjprog` die CPU für
    Speicherzugriffe anhält.

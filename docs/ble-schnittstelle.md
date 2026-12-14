@@ -24,7 +24,7 @@
 | Fall | Muster |
 |---|---|
 | Präfix | `phyphox:mini ` |
-| Standard | `phyphox:mini <letter><2-digit serial>` |
+| Standard | `phyphox:mini <1-2 letters><2-digit serial>` |
 | Eigener Name | `phyphox:mini <1 to 8 ASCII chars>` |
 
 ### Advertising {#allgemein-advertising}
@@ -452,7 +452,7 @@ Größe: 1 Byte.
 | Eigenschaften | write, notify |
 | Service | `run_control` |
 
-Gates every sensor notification. While no start command has been sent the firmware drops all notifications, so a client that only enables CCCDs and writes sensor configs will receive nothing. Write 0x01 last, after all sensor configuration.
+Gates every sensor notification. While no start command has been sent the firmware drops all notifications, so a client that only enables CCCDs and writes sensor configs will receive nothing. Write 0x01 last, after all sensor configuration. The phyphox app writes a 17 byte frame (see event_frame), a script may write the first byte alone. From the long frame the firmware takes the wall-clock time (system time) and hands it to the datalogger before the command is carried out; see control.datalog.storage. A 1 byte write works as before and carries no time. Layout of the 17 byte frame, all multi-byte values big endian: byte 0 event type (as the command below), bytes 1 to 8 experiment time (int64, ms; ignored by the firmware), bytes 9 to 16 system time (int64, ms since 1970-01-01 UTC). NOT YET VERIFIED with the phyphox app. The firmware accepts the system time only between 2020-01-01 and 2100-01-01 (little endian is accepted too) and uses only the first time of a session, a session being the time since the last reset. A write shorter than 17 bytes carries no time.
 
 !!! danger "Kritisch"
     Ohne Startbefehl sendet die Firmware keine Sensordaten.
@@ -465,10 +465,11 @@ Gates every sensor notification. While no start command has been sent the firmwa
 
 - Wert 0x01: Resets the time reference and enables notifications. Only takes effect if the device is in the reset state (fresh connection, or after a clear); a second start during a measurement is ignored.
 - Wert 0x02: Stops notifications and arms the next start. Only acts during a measurement.
+- Hinweis: Byte 0 of the event frame. A write of this byte alone is valid.
 
 ### Standalone data logging (device not connected) {#control-datalog}
 
-Periodically samples the selected sensors into a ring buffer (390 sectors of 4 KB) in external flash and, optionally, broadcasts the latest values as BTHome v2 advertisements. Settings survive a battery change.
+Periodically samples the selected sensors into a ring buffer (390 sectors of 4 KB) in external flash and, optionally, broadcasts the latest values as BTHome v2 advertisements. Settings survive a battery change. The records carry no time; segment headers in the flash say when the records behind them were taken (see storage).
 
 #### Daten (Auslesen) {#control-datalog-data}
 
@@ -477,7 +478,7 @@ Periodically samples the selected sensors into a ring buffer (390 sectors of 4 K
 | UUID | `cddf1010-30f7-4671-8b43-5e40ba53514a` |
 | Eigenschaften | notify |
 
-Dump output, oldest record first. Records are packed back to back and split across notifications of at most 244 bytes; a record is never split across two notifications. Record size depends on the sensor mask currently set (read it from datalog.config), not on the mask a record was logged with.
+Dump output, oldest record first. Records are packed back to back and split across notifications of at most 244 bytes; a record is never split across two notifications. Record size depends on the sensor mask currently set (read it from datalog.config), not on the mask a record was logged with. This layout is the one sent to the client; it is not the layout in the flash (see storage).
 
 **Datensatz**
 
@@ -485,7 +486,7 @@ Größe: 4 + 4 * popcount(mask) Byte.
 
 | Feld | Offset | Typ | Einheit | Bytes | Bedeutung |
 |---|---|---|---|---|---|
-| `t` | 0 | `int32le` | s | 4 | role: timestamp; Seconds relative to the experiment start; negative for records logged before it. |
+| `t` | 0 | `int32le` | s | 4 | role: timestamp; Seconds relative to the experiment start (time of the run control start command); negative for records logged before it. The firmware puts the times together at readout from the segment headers; how sessions that lie before the running one are placed is described in storage.notes (Readout). |
 | `co2` | – | `float32le` | ppm | 4 | nur wenn Maskenbit 0x01 gesetzt; Reihenfolge 1 |
 | `temperature` | – | `float32le` | degC | 4 | nur wenn Maskenbit 0x02 gesetzt; Reihenfolge 2 |
 | `humidity` | – | `float32le` | %RH | 4 | nur wenn Maskenbit 0x04 gesetzt; Reihenfolge 3 |
@@ -542,10 +543,13 @@ The configuration actually in effect, including settings restored from flash aft
 | backend | external SPI NOR flash |
 | partition | datalog |
 | size_bytes | 1597440 |
-| slot_size_bytes | 16 |
-| capacity_records | 99450 |
+| format | 2 |
+| slot_size_bytes | 10 |
+| slots_per_sector | 409 |
+| segment_header_slots | 3 |
+| capacity_records | 158340 |
 
-**Hinweis:** The log survives a reset. When full, the oldest sector (255 records) is erased and overwritten, so a full log holds between 99195 and 99450 records. A dump only runs while control.run is started and datalog.data is subscribed; otherwise it is aborted silently. Logging pauses while a phone is connected. The device has no real-time clock: timestamps stored in flash are seconds of a logger clock that runs with the uptime and, after a reset, continues one second after the last stored record (a pause without power leaves no gap). They are converted to experiment-relative time at dump time.
+**Hinweis:** Format 2 (app/src/datalog/datalog_record.h). The partition is a ring of 390 sectors of 4 KB, each divided into 409 slots of 10 bytes. A slot holds one record or a third of a segment header. A record has no time and no mask - pressure (uint24, 0.1 Pa), CO2 (uint16, ppm), temperature (int16, 0.01 degC), humidity (uint16, 0.01 %RH), crc8; a value that is not available is stored as 0xFFFFFF (pressure), 0xFFFF (CO2, humidity) or 0x8000 (temperature). A segment header (3 slots) starts with the marker 0xFFFFFE in the pressure bytes and holds the version (2), the sequence number of the sector, the session number, the interval, the sensor mask, flags (bit 0: UTC valid), the logger clock of the next record, the Unix time for that clock and a crc32. The record at position n behind a header was taken at clock + n * interval. Sectors of the earlier format are not recognised, so the log is empty at the first start of this firmware. Capacity: a sector with one header holds 406 records, a full ring at most 390 * 406 = 158340. Every further segment header costs 3 records. A new header is written for the first record after a reset (new session); when the interval or the sensor selection changes or logging is started again; when a record is not exactly one interval after the one before (logging paused while a phone was connected, the sensor work queue did not answer in time, the datalog work queue was late by a whole interval); when the first wall-clock time of a session arrives; when a sector is full; and after erase. Records are taken on a fixed raster (start + n * interval), not one interval after the last one was written. The log survives a reset. When the ring is full, the oldest sector is erased and overwritten without a warning, so 389 sectors remain: at least 157934 records with one header per sector (derived from the code). Time: the device has no real-time clock. The logger clock in the headers runs with the uptime and, after a reset, continues one interval after the last stored record (plus the uptime until the first record), so a pause without power leaves no gap on the logger clock. Every reset starts a new session. The first wall-clock time a session receives (control.run, event_frame) is stored in a header - written at once, even if no record follows - and dates all records of that session, also those taken before the time arrived. Later times in the same session are ignored. Readout: datalog.data still sends int32 seconds relative to the experiment start plus one float32 per mask bit; missing values are NaN. Records of the running session are placed by the uptime and are exact. Records of an earlier session that knew the wall-clock time are placed at their real distance if the session that reads them out knows the time as well; a pause without power is then visible as a gap. Records of an earlier session that never got a time are placed directly before the session that follows them (no gap, the real pause is unknown). The same holds for all sessions if the reading client sends no time (1 byte event): they follow each other without gaps. The maximum age of the dump command refers to these times. There is no separator record between sessions, and the number of records without a date cannot be read out. A dump only runs while control.run is started and datalog.data is subscribed; otherwise it is aborted silently. Logging pauses while a phone is connected. Status: tested on one board with a debug build and the test fill command (2026-11-11), numbers in docs/module/datalog.md. Not tested: the time sent by the real phyphox app, power loss while writing, more than three sessions, overflow of sequence or session number.
 
 ### Connection parameters and device name {#control-device_settings}
 
@@ -579,9 +583,9 @@ Without a manual request the firmware chooses the connection parameters itself: 
 
 | Feld | Offset | Typ | Einheit | Bytes | Bedeutung |
 |---|---|---|---|---|---|
-| `name` | 1 | `uint8` | – | 1 | 1 to 8 printable ASCII characters in normal order, starting at offset 1; no character restores the default name |
+| `name` | 1 | `uint8` | – | 0–8 | 1 to 8 printable ASCII characters in normal order, starting at offset 1; no character restores the default name |
 
-**Hinweis:** Stores the name with the settings (no reboot, the connection stays); timing as for command 0x02. More than 8 characters are rejected. Not covered by the field table: the name is longer than one byte.
+**Hinweis:** Stores the name with the settings (no reboot, the connection stays); timing as for command 0x02. More than 8 characters are rejected. Characters that are not printable ASCII make the firmware ignore the write without an error. Without a name of its own the fob uses a name stored by firmware v1 (UICR), if there is one, else the one or two letters and the number of its serial.
 
 ### BTHome v2 advertising {#control-bthome}
 
@@ -659,4 +663,5 @@ Log without a phone present, then collect the data later.
 **Fallstricke**
 
 - Read datalog.config first to learn the mask actually in use - it may have been restored from flash rather than set this session.
+- Earlier sessions are placed at their real distance only if the run control write carried the time (17 byte event frame, see control.run). With a 1 byte write all sessions follow each other without gaps.
 - Starting with a different mask keeps the log; the readout layout follows the mask set last, values a stored record lacks arrive as NaN and values outside that mask are not sent.

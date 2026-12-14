@@ -43,7 +43,7 @@ GROUP_TITLES = {
 }
 # order of the test columns; tests not listed here are appended
 TEST_ORDER = ["device-info", "config", "bmp581", "hdc1080", "stcc4", "lsm6dsr", "datalog",
-              "datalog-reset",
+              "datalog-reset", "datalog-time",
               # hwcheck.py
               "hw-device", "hw-bmp581", "hw-hdc1080", "hw-stcc4", "hw-lsm6dsr",
               "hw-flash", "hw-co2cal"]

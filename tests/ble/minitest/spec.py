@@ -271,6 +271,31 @@ def datalog_record_size(mask):
     return 4 + 4 * bin(mask & 0x0F).count("1")
 
 
+# --- run control event with wall-clock time (cddf0004) -----------------------
+# The phyphox app writes 17 bytes: event type (uint8), experiment time (int64,
+# ms), system time (int64, ms since 1970-01-01 UTC), both int64 BIG endian.
+# The layout is in the YAML (control.run.event_frame) once it has that entry;
+# the accepted range of the system time (2020-01-01 .. 2100-01-01) is only
+# prose there. NOT YET VERIFIED with the real phyphox app.
+EVENT_FRAME_FORMAT = ">Bqq"
+EVENT_FRAME_SIZE = struct.calcsize(EVENT_FRAME_FORMAT)             # 17
+_EVENT_FRAME = _CONTROL["run"].get("event_frame")
+if _EVENT_FRAME:
+    assert _EVENT_FRAME["size_bytes"] == EVENT_FRAME_SIZE, "YAML event frame size does not add up"
+EVENT_UTC_MIN_S = 1577836800        # 2020-01-01T00:00:00Z
+EVENT_UTC_MAX_S = 4102444800        # 2100-01-01T00:00:00Z
+
+
+def phyphox_event(event, utc_ms=None, experiment_ms=0):
+    """The bytes the phyphox app writes to cddf0004. Without utc_ms only the
+    event type is sent, as a script does: that carries no wall-clock time."""
+    if utc_ms is None:
+        return bytes([event])
+    if not EVENT_UTC_MIN_S * 1000 <= utc_ms < EVENT_UTC_MAX_S * 1000:
+        raise ValueError("the firmware ignores a time outside 2020..2100")
+    return struct.pack(EVENT_FRAME_FORMAT, event, experiment_ms, utc_ms)
+
+
 # --- live stream frame layouts ---------------------------------------------
 _STRUCT = {"float32le": "f", "int16le": "h", "uint8": "B", "uint16le": "H",
            "uint32le": "I", "int32le": "i"}

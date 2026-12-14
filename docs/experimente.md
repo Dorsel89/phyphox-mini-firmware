@@ -35,10 +35,13 @@ Zuordnung der Characteristics: [BLE-Schnittstelle](ble-schnittstelle.md).
 
 ## Worauf bei v2 zu achten ist
 
-- **Datalogger:** `Datalog_Config` und `Datalog_Readout` können erst laufen, wenn der Datalogger umgesetzt ist
-  ([Datalogger](module/datalog.md)).
-- **Gerätename:** `Set_Device_Name` schreibt den Befehl `0x02` (vier Zeichen, umgekehrte Reihenfolge). v2 versteht ihn weiterhin
-  ([Bluetooth](module/ble.md)) und startet das Gerät dabei nicht mehr neu. Der Plan sieht vor, das Experiment auf den neuen Befehl `0x03` umzustellen.
+- **Datalogger:** Der Datalogger ist umgesetzt ([Datalogger](module/datalog.md)). `Datalog_Config` und `Datalog_Readout`
+  sind mit v2 noch nicht in der phyphox-App ausprobiert.
+- **Gerätename:** `Set_Device_Name` schreibt im Branch `rework` den neuen Befehl `0x03` (vier Zeichen in normaler Reihenfolge,
+  druckbares ASCII; „Zurücksetzen“ schreibt `0x03` ohne Zeichen). Das Gerät startet dabei nicht mehr neu, der Name erscheint nach dem
+  Trennen im Advertising ([Bluetooth](module/ble.md)). Firmware v1 kennt `0x03` nicht – für v1-Boards das Experiment aus `main` nehmen.
+  Am Gerät noch nicht getestet. Mehr als vier Zeichen (v2 erlaubt 1–8) bietet das Experiment nicht an: phyphox kann die Länge eines
+  Schreibvorgangs nicht zuverlässig variieren (iOS füllt fehlende Bytes mit 0 auf), und die Firmware schneidet Leerzeichen am Ende nicht ab.
 - **Verbindungsparameter:** Die festen Parameter in den Experimenten (`cddf1022`, Befehl `0x01`) sollen überprüft werden. Wenn
   die automatische Wahl der Parameter gut funktioniert, können sie entfallen.
 - **Sensor-Config:** v2 lehnt ungültige Config-Writes ab (ATT-Fehler). Ein Experiment mit einem Wert außerhalb der erlaubten Bereiche

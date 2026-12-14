@@ -7,11 +7,12 @@ Bluetooth LE an die Smartphone-App **phyphox**. Einsatz ist der Unterricht (MINT
 
 !!! note "Stand"
     Die Firmware v2 ist ein Umbau der Firmware v1 (Version 1.1.3). Sie liegt im Branch
-    `rework`. Laut Arbeitsplan (`phyphox-mini-firmware-v2-plan.md`) wurde bisher
-    **nichts auf Hardware getestet**. Aussagen auf diesen Seiten beschreiben den Code,
-    nicht gemessenes Verhalten. Gebaut wird mit NCS v3.4.2 (die Version in `west.yml`, installiert
-    unter `C:/ncs/v3.4.2`). Auch der Build mit Bootloader (Sysbuild) läuft durch. Es wurde aber noch kein Update
-    über Bluetooth versucht, und die Unit-Tests wurden noch nie ausgeführt.
+    `rework`. Getestet ist sie bisher an **einem Board** (A50, November 2026): mit den BLE-Tests in
+    `tests/ble/`, den Unit-Tests am Board und einem Update über Bluetooth. Was genau gelaufen ist und was
+    nicht, steht im Arbeitsplan (`phyphox-mini-firmware-v2-plan.md`). Nicht geprüft sind unter anderem der
+    Stromverbrauch und die Experimente in der phyphox-App. Wo eine Seite keine Messung nennt, beschreibt
+    sie den Code, nicht gemessenes Verhalten. Gebaut wird mit NCS v3.4.2 (die Version in `west.yml`,
+    installiert unter `C:/ncs/v3.4.2`).
 
 ## Das Gerät
 
@@ -24,8 +25,8 @@ Bluetooth LE an die Smartphone-App **phyphox**. Einsatz ist der Unterricht (MINT
 | STCC4 | CO₂ | I2C0 |
 | AT25FF161A (2 MB) | Datalogger + Update-Slot für FOTA | SPI2 |
 
-Der Gerätename im Advertising lautet `phyphox:mini <Buchstabe><2-stellige Nr.>`,
-zum Beispiel `phyphox:mini A19`.
+Der Gerätename im Advertising lautet `phyphox:mini <1–2 Buchstaben><2-stellige Nr.>`,
+zum Beispiel `phyphox:mini A19` oder `phyphox:mini AB19`.
 
 ## Was die Firmware tut
 

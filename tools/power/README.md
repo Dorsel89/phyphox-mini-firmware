@@ -20,7 +20,14 @@ Python 3.10 oder neuer. Das PPK2 per USB anschließen (erscheint als COM-Port).
    (`--power-off-after` schaltet ab).
 
 Mit `--ampere-mode` arbeitet das PPK2 als reines Amperemeter in Reihe mit einer
-externen Versorgung (z. B. Labornetzteil).
+externen Versorgung (z. B. Labornetzteil) an `VIN`; das Board hängt an `VOUT`.
+`--voltage-mv` ist dann die Spannung an `VIN` (geht in die Umrechnung ein).
+
+Das PPK2 schaltet `VOUT` ab, sobald das Skript den Port schließt; das Board
+startet bei jedem Aufruf neu (Einschaltspitze ca. 145 mA). Mehrere Zustände
+ohne Neustart dazwischen also in einem Lauf messen (`--plan`).
+
+Das J-Link-Kabel während der Messung vom Board abziehen.
 
 Hinweis: Das PPK2 liefert im Source-Meter-Modus bis 1 A, die Strombegrenzung
 von mindestens 100 mA ist damit unkritisch. Mit schwachen Quellen (ESP32,
@@ -45,6 +52,10 @@ Messung, `s` überspringt den Zustand (`--no-prompt` überspringt die Abfrage).
 Ein Eintrag kann `"command"` enthalten (z. B. ein Testskript aus `tests/`);
 es wird vor der Einschwingzeit gestartet und nach der Messung beendet.
 Strg+C bricht ab und speichert die bis dahin gemessenen Daten.
+
+Das Skript holt die Daten alle 10 ms ab. Bei 50 ms gingen unter Windows ein
+Drittel der Samples verloren (65 000 statt 100 000/s), womit auch die Zeitachse
+nicht mehr stimmte. Kommen weniger als 97 % an, gibt das Skript eine Warnung aus.
 
 ## Ausgabe (Standard: `tools/power/results/`, per `--out` änderbar)
 

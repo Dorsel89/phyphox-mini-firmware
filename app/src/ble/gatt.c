@@ -25,6 +25,7 @@
 
 #include <app_version.h>
 
+#include "app/app_time.h"
 #include "ble/ble.h"
 #include "ble/ble_internal.h"
 #include "datalog/datalog.h"
@@ -123,11 +124,18 @@ static ssize_t cfg_write(struct bt_conn *conn, const struct bt_gatt_attr *attr, 
 static ssize_t run_ctrl_write(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 			      const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
 {
-	/* phyphox writes the event type followed by two time stamps; only the
-	 * first byte matters to the firmware. */
+	/* phyphox writes the event type followed by two time stamps: the
+	 * experiment time and the wall-clock time. A script may send the first
+	 * byte alone. */
 	if (offset == 0 && len >= 1) {
 		struct run_req_msg msg = {.cmd = ((const uint8_t *)buf)[0]};
+		struct time_sync_msg sync = {.uptime_ticks = k_uptime_ticks()};
 
+		LOG_HEXDUMP_DBG(buf, len, "event");
+		/* The time goes first: whoever reacts to the event may need it. */
+		if (app_time_utc_from_event(buf, len, &sync.utc_ms)) {
+			(void)zbus_chan_pub(&time_sync_chan, &sync, PHYFOB_PUB_TIMEOUT);
+		}
 		(void)zbus_chan_pub(&run_req_chan, &msg, PHYFOB_PUB_TIMEOUT);
 	}
 	return len;

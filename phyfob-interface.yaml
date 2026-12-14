@@ -7,8 +7,11 @@
 #   * any third-party client that talks to the fob.
 #
 # This file describes firmware v2 as written in app/ (version: app/VERSION).
-# v2 has not been tested on hardware yet. Firmware v1 (src/) is described by
-# the version of this file on the main branch.
+# State of testing (2026-11-11): the Python tests in tests/ble/ have run
+# against one board (A50); what they cover and their results are listed in
+# phyphox-mini-firmware-v2-plan.md. Not tried with the phyphox app: the frame
+# phyphox writes to cddf0004 (control.run.event_frame). Firmware v1 (src/) is
+# described by the version of this file on the main branch.
 #
 # Source of truth is the firmware in app/. Every value below is taken from
 # the code, not from README.md. Keep in sync with:
@@ -31,7 +34,7 @@ device:
   # UICR 0x10001084 is still used as long as no name was stored by v2.
   name:
     prefix: "phyphox:mini "
-    default_pattern: "phyphox:mini <letter><2-digit serial>"   # from UICR 0x10001080, "#00" if never programmed
+    default_pattern: "phyphox:mini <1-2 letters><2-digit serial>"   # from UICR 0x10001080 (e.g. A19, AB19), "#00" if never programmed
     custom_pattern: "phyphox:mini <1 to 8 ASCII chars>"        # if a custom name was set (device_settings 0x02: 4 chars, 0x03: 1 to 8)
   advertising:
     # Advertising payload (connectable). Full device name is included
@@ -491,11 +494,25 @@ control:
       Gates every sensor notification. While no start command has been sent the
       firmware drops all notifications, so a client that only enables CCCDs and
       writes sensor configs will receive nothing. Write 0x01 last, after all
-      sensor configuration.
+      sensor configuration. The phyphox app writes a 17 byte frame (see
+      event_frame), a script may write the first byte alone. From the long
+      frame the firmware takes the wall-clock time (system time) and hands it
+      to the datalogger before the command is carried out; see
+      control.datalog.storage. A 1 byte write works as before and carries no
+      time. Layout of the 17 byte frame, all multi-byte values big endian:
+      byte 0 event type (as the command below), bytes 1 to 8 experiment time
+      (int64, ms; ignored by the firmware), bytes 9 to 16 system time (int64,
+      ms since 1970-01-01 UTC). NOT YET VERIFIED with the phyphox app. The
+      firmware accepts the system time only between 2020-01-01 and 2100-01-01
+      (little endian is accepted too) and uses only the first time of a
+      session, a session being the time since the last reset. A write shorter
+      than 17 bytes carries no time.
     fields:
       - name: command
         offset: 0
         type: uint8
+        notes: >
+          Byte 0 of the event frame. A write of this byte alone is valid.
         values:
           - {value: 0x00, label: "pause", implemented: false}
           - value: 0x01
@@ -510,13 +527,35 @@ control:
             implemented: true
             description: "Stops notifications and arms the next start. Only acts during a measurement."
           - {value: 0xFF, label: "sync", implemented: false}
+    # The frame as phyphox writes it. Layout taken from the phyphox-arduino
+    # library and from app/src/app/app_time.h; NOT YET VERIFIED with the real
+    # phyphox app (Android or iOS) on this firmware.
+    event_frame:
+      verified_with_app: false
+      size_bytes: 17
+      byte_order: big            # unlike every other value of this interface
+      fields:
+        - {name: event_type,      offset: 0, type: uint8, description: "same values as fields[0] (command)"}
+        - {name: experiment_time, offset: 1, type: int64, unit: ms, description: "experiment time; ignored by the firmware"}
+        - {name: system_time,     offset: 9, type: int64, unit: ms, description: "Unix time (UTC), milliseconds since 1970-01-01"}
+      firmware_handling: >
+        The system time is accepted only if it lies between 2020-01-01 and
+        2100-01-01. A time outside that range is read once more as little
+        endian (a time read the wrong way round never lands in the range), so
+        a client that sends little endian works too; if neither fits, the
+        frame carries no time. A write shorter than 17 bytes carries no time.
+        Only the first time of a session (a session is the time since the last
+        reset) is used and stored; later times are ignored. Clock drift of the
+        32 kHz crystal is not corrected (not measured).
 
   datalog:
     label: "Standalone data logging (device not connected)"
     description: >
       Periodically samples the selected sensors into a ring buffer (390 sectors
       of 4 KB) in external flash and, optionally, broadcasts the latest values
-      as BTHome v2 advertisements. Settings survive a battery change.
+      as BTHome v2 advertisements. Settings survive a battery change. The
+      records carry no time; segment headers in the flash say when the records
+      behind them were taken (see storage).
     data:
       characteristic: "cddf1010-30f7-4671-8b43-5e40ba53514a"
       properties: [notify]
@@ -525,7 +564,8 @@ control:
         split across notifications of at most 244 bytes; a record is never
         split across two notifications. Record size depends on the sensor mask
         currently set (read it from datalog.config), not on the mask a record
-        was logged with.
+        was logged with. This layout is the one sent to the client; it is not
+        the layout in the flash (see storage).
       record:
         size_bytes: "4 + 4 * popcount(mask)"
         fields:
@@ -535,8 +575,11 @@ control:
             unit: s
             role: timestamp
             description: >
-              Seconds relative to the experiment start; negative for records
-              logged before it.
+              Seconds relative to the experiment start (time of the run control
+              start command); negative for records logged before it. The firmware
+              puts the times together at readout from the segment headers; how
+              sessions that lie before the running one are placed is described
+              in storage.notes (Readout).
           - {name: co2,         type: float32le, unit: ppm,   present_if_mask_bit: 0x01, order: 1}
           - {name: temperature, type: float32le, unit: degC,  present_if_mask_bit: 0x02, order: 2}
           - {name: humidity,    type: float32le, unit: "%RH", present_if_mask_bit: 0x04, order: 3}
@@ -613,18 +656,74 @@ control:
       backend: external SPI NOR flash
       partition: datalog
       size_bytes: 1597440
-      slot_size_bytes: 16
-      capacity_records: 99450   # 390 sectors of 4 KB, 255 records each (slot 0 of a sector is its header)
+      format: 2
+      slot_size_bytes: 10
+      slots_per_sector: 409     # 4096 / 10, the last 6 bytes of a sector stay unused
+      segment_header_slots: 3   # a segment header takes 30 bytes
+      capacity_records: 158340  # 390 sectors * (409 - 3) records; every further segment header costs 3 records
       notes: >
-        The log survives a reset. When full, the oldest sector (255 records)
-        is erased and overwritten, so a full log holds between 99195 and 99450
-        records. A dump only runs while control.run is started and
-        datalog.data is subscribed; otherwise it is aborted silently. Logging
-        pauses while a phone is connected. The device has no real-time clock:
-        timestamps stored in flash are seconds of a logger clock that runs
-        with the uptime and, after a reset, continues one second after the
-        last stored record (a pause without power leaves no gap). They are
-        converted to experiment-relative time at dump time.
+        Format 2 (app/src/datalog/datalog_record.h). The partition is a ring of
+        390 sectors of 4 KB, each divided into 409 slots of 10 bytes. A slot
+        holds one record or a third of a segment header. A record has no time
+        and no mask - pressure (uint24, 0.1 Pa), CO2 (uint16, ppm), temperature
+        (int16, 0.01 degC), humidity (uint16, 0.01 %RH), crc8; a value that is
+        not available is stored as 0xFFFFFF (pressure), 0xFFFF (CO2, humidity)
+        or 0x8000 (temperature). A segment header (3 slots) starts with the
+        marker 0xFFFFFE in the pressure bytes and holds the version (2), the
+        sequence number of the sector, the session number, the interval, the
+        sensor mask, flags (bit 0: UTC valid), the logger clock of the next
+        record, the Unix time for that clock and a crc32. The record at
+        position n behind a header was taken at clock + n * interval. Sectors
+        of the earlier format are not recognised, so the log is empty at the
+        first start of this firmware.
+
+        Capacity: a sector with one header holds 406 records, a full ring at
+        most 390 * 406 = 158340. Every further segment header costs 3 records.
+        A new header is written for the first record after a reset (new
+        session); when the interval or the sensor selection changes or logging
+        is started again; when a record is not exactly one interval after the
+        one before (logging paused while a phone was connected, the sensor
+        work queue did not answer in time, the datalog work queue was late by
+        a whole interval); when the first
+        wall-clock time of a session arrives; when a sector is full; and after
+        erase. Records are taken on a fixed raster (start + n * interval), not
+        one interval after the last one was written. The log survives a reset.
+        When the ring is full, the oldest sector is erased and overwritten
+        without a warning, so 389 sectors remain: at least 157934 records with
+        one header per sector (derived from the code).
+
+        Time: the device has no real-time clock. The logger clock in the
+        headers runs with the uptime and, after a reset, continues one interval
+        after the last stored record (plus the uptime until the first record),
+        so a pause without power leaves no gap on the logger clock. Every reset
+        starts a new session. The first wall-clock time a session receives
+        (control.run, event_frame) is stored in a header - written at once,
+        even if no record follows - and dates all records of that session, also
+        those taken before the time arrived. Later times in the same session
+        are ignored.
+
+        Readout: datalog.data still sends int32 seconds relative to the
+        experiment start plus one float32 per mask bit; missing values are NaN.
+        Records of the running session are placed by the uptime and are exact.
+        Records of an earlier session that knew the wall-clock time are placed
+        at their real distance if the session that reads them out knows the
+        time as well; a pause without power is then visible as a gap. Records
+        of an earlier session that never got a time are placed directly before
+        the session that follows them (no gap, the real pause is unknown). The
+        same holds for all sessions if the reading client sends no time (1 byte
+        event): they follow each other without gaps. The maximum age of the
+        dump command refers to these times. There is no separator record
+        between sessions, and the number of records without a date cannot be
+        read out.
+
+        A dump only runs while control.run is started and datalog.data is
+        subscribed; otherwise it is aborted silently. Logging pauses while a
+        phone is connected.
+
+        Status: tested on one board with a debug build and the test fill
+        command (2026-11-11), numbers in docs/module/datalog.md. Not tested:
+        the time sent by the real phyphox app, power loss while writing, more
+        than three sessions, overflow of sequence or session number.
 
   device_settings:
     label: "Connection parameters and device name"
@@ -670,11 +769,15 @@ control:
           - name: name
             offset: 1
             type: uint8
+            max_count: 8      # variable length: 0 to 8 elements of this type
             description: "1 to 8 printable ASCII characters in normal order, starting at offset 1; no character restores the default name"
         notes: >
           Stores the name with the settings (no reboot, the connection stays);
-          timing as for command 0x02. More than 8 characters are rejected. Not
-          covered by the field table: the name is longer than one byte.
+          timing as for command 0x02. More than 8 characters are rejected.
+          Characters that are not printable ASCII make the firmware ignore the
+          write without an error. Without a name of its own the fob uses a
+          name stored by firmware v1 (UICR), if there is one, else the one or
+          two letters and the number of its serial.
 
   device_info:
     label: "Protocol and firmware version"
@@ -769,5 +872,6 @@ workflows:
          note: "parse records using the mask read back from datalog.config"}
     pitfalls:
       - "Read datalog.config first to learn the mask actually in use - it may have been restored from flash rather than set this session."
+      - "Earlier sessions are placed at their real distance only if the run control write carried the time (17 byte event frame, see control.run). With a 1 byte write all sessions follow each other without gaps."
       - "Starting with a different mask keeps the log; the readout layout follows the mask set last, values a stored record lacks arrive as NaN and values outside that mask are not sent."
 

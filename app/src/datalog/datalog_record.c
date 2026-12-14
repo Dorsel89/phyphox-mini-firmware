@@ -8,12 +8,14 @@
 #include <zephyr/sys/crc.h>
 #include <zephyr/sys/util.h>
 
-#define HEADER_MAGIC   0x32474c50UL /* "PLG2" */
-#define HEADER_VERSION 1
+#define SEGMENT_MARKER  0xFFFFFEUL
+#define SEGMENT_VERSION 2
+#define SEGMENT_CRC_POS (DATALOG_SEGMENT_SIZE - 4)
+#define FLAG_UTC        BIT(0)
 
-#define NONE_U32 UINT32_MAX
+#define NONE_U24 0xFFFFFFUL
 #define NONE_U16 UINT16_MAX
-#define NONE_I16 INT16_MAX
+#define NONE_I16 INT16_MIN
 
 #define CRC8_POLY 0x07
 
@@ -23,23 +25,40 @@ static uint8_t record_crc(const uint8_t *rec)
 	return crc8(rec, DATALOG_SLOT_SIZE - 1, CRC8_POLY, 0xFF, false);
 }
 
-void datalog_header_encode(uint8_t *out, uint32_t seq)
+void datalog_segment_encode(uint8_t *out, const struct datalog_segment *seg)
 {
-	memset(out, 0xFF, DATALOG_SLOT_SIZE);
-	sys_put_le32(HEADER_MAGIC, &out[0]);
-	sys_put_le32(seq, &out[4]);
-	out[8] = HEADER_VERSION;
-	sys_put_le32(crc32_ieee(out, 12), &out[12]);
+	memset(out, 0xFF, DATALOG_SEGMENT_SIZE);
+	sys_put_le24(SEGMENT_MARKER, &out[0]);
+	out[3] = SEGMENT_VERSION;
+	sys_put_le32(seg->seq, &out[4]);
+	sys_put_le16(seg->session, &out[8]);
+	sys_put_le16(seg->interval_s, &out[10]);
+	out[12] = seg->mask & LOG_SENSOR_ALL;
+	out[13] = seg->utc_valid ? FLAG_UTC : 0;
+	sys_put_le32(seg->clock_s, &out[14]);
+	sys_put_le32(seg->utc_valid ? seg->utc_s : 0, &out[18]);
+	sys_put_le32(crc32_ieee(out, SEGMENT_CRC_POS), &out[SEGMENT_CRC_POS]);
 }
 
-int datalog_header_decode(const uint8_t *in, uint32_t *seq)
+int datalog_segment_decode(const uint8_t *in, struct datalog_segment *seg)
 {
-	if (sys_get_le32(&in[0]) != HEADER_MAGIC || in[8] != HEADER_VERSION ||
-	    sys_get_le32(&in[12]) != crc32_ieee(in, 12)) {
+	if (!datalog_slot_is_segment(in) || in[3] != SEGMENT_VERSION ||
+	    sys_get_le32(&in[SEGMENT_CRC_POS]) != crc32_ieee(in, SEGMENT_CRC_POS)) {
 		return -ENOENT;
 	}
-	*seq = sys_get_le32(&in[4]);
+	seg->seq = sys_get_le32(&in[4]);
+	seg->session = sys_get_le16(&in[8]);
+	seg->interval_s = sys_get_le16(&in[10]);
+	seg->mask = in[12] & LOG_SENSOR_ALL;
+	seg->utc_valid = (in[13] & FLAG_UTC) != 0;
+	seg->clock_s = sys_get_le32(&in[14]);
+	seg->utc_s = seg->utc_valid ? sys_get_le32(&in[18]) : 0;
 	return 0;
+}
+
+bool datalog_slot_is_segment(const uint8_t *slot)
+{
+	return sys_get_le24(slot) == SEGMENT_MARKER;
 }
 
 /* Scale and round; false if the value is missing or NAN. */
@@ -54,52 +73,53 @@ static bool scaled(uint8_t mask, uint8_t bit, float value, float factor, int32_t
 	return true;
 }
 
-void datalog_record_encode(uint8_t *out, uint32_t time_s, uint8_t mask,
-			   const struct phyfob_sample *sample)
+uint8_t datalog_record_encode(uint8_t *out, uint8_t mask, const struct phyfob_sample *sample)
 {
 	uint8_t stored_mask = 0;
 	int32_t val;
 
-	sys_put_le32(time_s, &out[0]);
-
-	/* 0.1 Pa: 1 hPa = 1000 units. 2000 hPa is far beyond the sensor. */
+	/* 0.1 Pa: 1 hPa = 1000 units. 2000 hPa is far beyond the sensor and
+	 * far below the values that mean "not available" or "segment header". */
 	if (scaled(mask, LOG_SENSOR_PRESSURE, sample->pressure_hpa, 1000.0f, 0, 2000000, &val)) {
-		sys_put_le32((uint32_t)val, &out[4]);
+		sys_put_le24((uint32_t)val, &out[0]);
 		stored_mask |= LOG_SENSOR_PRESSURE;
 	} else {
-		sys_put_le32(NONE_U32, &out[4]);
+		sys_put_le24(NONE_U24, &out[0]);
 	}
 
 	if (scaled(mask, LOG_SENSOR_CO2, sample->co2_ppm, 1.0f, 0, NONE_U16 - 1, &val)) {
-		sys_put_le16((uint16_t)val, &out[8]);
+		sys_put_le16((uint16_t)val, &out[3]);
 		stored_mask |= LOG_SENSOR_CO2;
 	} else {
-		sys_put_le16(NONE_U16, &out[8]);
+		sys_put_le16(NONE_U16, &out[3]);
 	}
 
-	if (scaled(mask, LOG_SENSOR_TEMPERATURE, sample->temperature_c, 100.0f, INT16_MIN,
-		   NONE_I16 - 1, &val)) {
-		sys_put_le16((uint16_t)(int16_t)val, &out[10]);
+	if (scaled(mask, LOG_SENSOR_TEMPERATURE, sample->temperature_c, 100.0f, NONE_I16 + 1,
+		   INT16_MAX, &val)) {
+		sys_put_le16((uint16_t)(int16_t)val, &out[5]);
 		stored_mask |= LOG_SENSOR_TEMPERATURE;
 	} else {
-		sys_put_le16((uint16_t)NONE_I16, &out[10]);
+		sys_put_le16((uint16_t)NONE_I16, &out[5]);
 	}
 
 	if (scaled(mask, LOG_SENSOR_HUMIDITY, sample->humidity_rh, 100.0f, 0, NONE_U16 - 1, &val)) {
-		sys_put_le16((uint16_t)val, &out[12]);
+		sys_put_le16((uint16_t)val, &out[7]);
 		stored_mask |= LOG_SENSOR_HUMIDITY;
 	} else {
-		sys_put_le16(NONE_U16, &out[12]);
+		sys_put_le16(NONE_U16, &out[7]);
 	}
 
-	out[14] = stored_mask;
-	out[15] = record_crc(out);
+	out[9] = record_crc(out);
+	return stored_mask;
 }
 
-int datalog_record_decode(const uint8_t *in, uint32_t *time_s, uint8_t *mask,
-			  struct phyfob_sample *sample)
+int datalog_record_decode(const uint8_t *in, struct phyfob_sample *sample)
 {
 	bool erased = true;
+	uint32_t pressure;
+	uint16_t co2;
+	int16_t temp;
+	uint16_t hum;
 
 	for (size_t i = 0; i < DATALOG_SLOT_SIZE; i++) {
 		if (in[i] != 0xFF) {
@@ -110,26 +130,19 @@ int datalog_record_decode(const uint8_t *in, uint32_t *time_s, uint8_t *mask,
 	if (erased) {
 		return -ENOENT;
 	}
-	if (in[15] != record_crc(in)) {
+	if (in[9] != record_crc(in)) {
 		return -EILSEQ;
 	}
 
-	*time_s = sys_get_le32(&in[0]);
-	*mask = in[14] & LOG_SENSOR_ALL;
-	*sample = (struct phyfob_sample){NAN, NAN, NAN, NAN};
+	pressure = sys_get_le24(&in[0]);
+	co2 = sys_get_le16(&in[3]);
+	temp = (int16_t)sys_get_le16(&in[5]);
+	hum = sys_get_le16(&in[7]);
 
-	if (*mask & LOG_SENSOR_PRESSURE) {
-		sample->pressure_hpa = (float)sys_get_le32(&in[4]) / 1000.0f;
-	}
-	if (*mask & LOG_SENSOR_CO2) {
-		sample->co2_ppm = (float)sys_get_le16(&in[8]);
-	}
-	if (*mask & LOG_SENSOR_TEMPERATURE) {
-		sample->temperature_c = (float)(int16_t)sys_get_le16(&in[10]) / 100.0f;
-	}
-	if (*mask & LOG_SENSOR_HUMIDITY) {
-		sample->humidity_rh = (float)sys_get_le16(&in[12]) / 100.0f;
-	}
+	sample->pressure_hpa = (pressure == NONE_U24) ? NAN : (float)pressure / 1000.0f;
+	sample->co2_ppm = (co2 == NONE_U16) ? NAN : (float)co2;
+	sample->temperature_c = (temp == NONE_I16) ? NAN : (float)temp / 100.0f;
+	sample->humidity_rh = (hum == NONE_U16) ? NAN : (float)hum / 100.0f;
 	return 0;
 }
 

@@ -54,6 +54,11 @@ static void confirm_work_handler(struct k_work *work)
 
 	ARG_UNUSED(work);
 
+	if (IS_ENABLED(CONFIG_PHYFOB_FOTA_TEST_NEVER_CONFIRM)) {
+		LOG_WRN("test build: image is not confirmed");
+		return;
+	}
+
 	if (IS_ENABLED(CONFIG_PHYFOB_FOTA_CONFIRM_NEEDS_SENSORS)) {
 		int status = phyfob_sensor_init_status();
 

@@ -151,7 +151,8 @@ class Interface:
 
     # -- sizes ---------------------------------------------------------------
     def fsize(self, f):
-        return self.types[f["type"]]
+        """Size of a field in bytes; with max_count the longest it can get."""
+        return self.types[f["type"]] * f.get("max_count", 1)
 
     def fields_extent(self, fields):
         return max(f["offset"] + self.fsize(f) for f in fields)
@@ -346,8 +347,10 @@ def decode_device_settings(iface, entry, data: bytes, finds):
         return f"unknown selector {fmt_val(sel)}"
     c = cmds[sel]
     covered = max(f["offset"] + iface.fsize(f) for f in c["fields"])
-    if len(data) < covered:
-        finds.append((WARN, f"{c['name']}: needs {covered} bytes, {len(data)} written"))
+    # a field with max_count may be shorter, down to no element at all
+    needed = max(f["offset"] + (0 if "max_count" in f else iface.fsize(f)) for f in c["fields"])
+    if len(data) < needed:
+        finds.append((WARN, f"{c['name']}: needs {needed} bytes, {len(data)} written"))
     elif len(data) > covered:
         finds.append((WARN, f"trailing byte(s) beyond the described fields: offset {covered}: {hx(data[covered:])}"))
     if sel == 0x01 and len(data) >= 5:
@@ -768,20 +771,19 @@ def check_experiment(iface: Interface, path: Path, rel: str) -> dict:
 
 
 def validate_written_byte(iface, entry, wf, off, v, bytevals, lvl, tag, prefix, add, where):
+    role = entry["role"]
+    if role == "device_settings" and off >= 1:
+        # name commands: the firmware drops a name with other characters
+        if bytevals.get(0) in (2, 3) and not (32 <= v < 127):
+            add(WARN, f"{prefix}: {tag} {v} is not printable ASCII", where)
+        return
     fld = next((f for f in wf if f["offset"] == off and iface.fsize(f) == 1), None)
     if fld is None:
         return
-    role = entry["role"]
     if role == "datalog_config" and fld["name"] == "mask":
         cmd = bytevals.get(0)
         if cmd is None or int(cmd) not in fld.get("used_by", []):
             return
-    if role == "device_settings" and off >= 1:
-        sel = bytevals.get(0)
-        if sel == 2:
-            if not (32 <= v < 127):
-                add(WARN, f"{prefix}: {tag} {v} is not printable ASCII", where)
-        return
     finds: list = []
     check_field_value(iface, fld, v, {}, finds)
     for lv, m in finds:

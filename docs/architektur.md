@@ -28,6 +28,7 @@ flowchart LR
         DLC[(datalog_cmd_chan)]
         BTH[(bthome_chan)]
         BAT[(battery_chan)]
+        TIME[(time_sync_chan)]
     end
     SM["app/<br>Zustandsautomat (SMF)"]
     SENS["sensors/<br>sensor_common + Module<br>bmp581, lsm6dsr, hdc1080, stcc4"]
@@ -48,6 +49,7 @@ flowchart LR
     SENS --> DATA --> GATT
     GATT --> DLC
     DLC --> LOG
+    GATT --> TIME --> LOG
     LOG --> BTH
     BTH --> ADV
     BTH --> SM
@@ -156,8 +158,9 @@ sequenceDiagram
 
 Schritt für Schritt:
 
-1. **Write.** `run_ctrl_write()` in [gatt.c](../app/src/ble/gatt.c) liest nur das erste Byte und
-   veröffentlicht es als `run_req_msg`. Eine Logik gibt es dort nicht.
+1. **Write.** `run_ctrl_write()` in [gatt.c](../app/src/ble/gatt.c) liest das erste Byte (den Befehl) und
+   veröffentlicht es als `run_req_msg`. Enthält der 17-Byte-Frame von phyphox eine plausible Systemzeit, geht sie vorher als
+   `time_sync_msg` auf `time_sync_chan` an den Datalogger ([Datalogger, Zeit](module/datalog.md#zeit)). Eine Logik gibt es dort nicht.
 2. **Zustandsautomat.** Der Listener `run_req_cb` in [app_sm.c](../app/src/app/app_sm.c) reiht ein Event
    in eine Queue und löst ein Work Item aus. Das Work Item läuft auf der System-Work-Queue. Im Zustand
    `CONNECTED` führt `START` nach `MEASURING`. `measuring_entry()` setzt Zeit null und veröffentlicht

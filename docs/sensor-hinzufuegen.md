@@ -157,7 +157,9 @@ prüft. UUIDs und Byte-Layouts liest `tests/ble/minitest/spec.py` aus `phyfob-in
 
 !!! note "Noch offen"
     Der Plan (Schritt G1) sieht Unit-Tests auf `native_sim` mit Twister vor (Config-Validierung je Sensor, Record-Packing).
-    Der Ordner `tests/unit/` ist noch leer, es gibt dafür noch keine Anleitung.
+    In `tests/unit/` gibt es dafür die Test-Apps `sensor_config` und `datalog_record`. Wie man sie für das Board baut
+    und laufen lässt, steht im Kopf von `tests/unit/build_for_board.sh` und `tests/unit/run_on_board.py`.
+    Eine Anleitung, wie man Tests für einen neuen Sensor ergänzt, gibt es noch nicht.
 
 ## Wo im Code?
 

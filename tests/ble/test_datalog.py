@@ -7,16 +7,29 @@ checks that as many records come back as were written, that the record
 layout follows the sensor mask, that a different mask keeps the log (values
 a record does not hold come back as NaN), and that the age filter works.
 
-v2 specifics (app/src/datalog/datalog.c):
+v2 specifics (app/src/datalog/datalog.c, record format 2):
 
 * A readout (0x02) is only answered while a measurement runs, i.e. after 0x01
   was written to cddf0004, and while cddf1010 is subscribed. Without that
   nothing is sent.
 * The readout runs in its own work queue: the GATT write returns at once.
 * Time stamps are seconds relative to the start of the measurement, so
-  records logged before it are negative.
-* Starting with another sensor mask does not erase the log any more.
+  records logged before it are negative. The records themselves carry no time:
+  a segment header gives the time of the first record behind it, the others
+  follow at the logging interval. This test sends no wall-clock time (1-byte
+  run control writes only), so every time stamp comes from the logger clock of
+  the running session; test_datalog_time.py covers the wall-clock time.
+* The records lie on a fixed raster (start + n * interval). Inside one logging
+  phase the distance between two records is therefore the interval, or a
+  multiple of it if a point was missed. A start command restarts the raster
+  (first record one interval after the command), so between two phases - here:
+  the partial mask and the full mask - the distance can be any whole number
+  of seconds from one interval up. The test judges the distances inside each
+  phase strictly and the phase boundary separately.
+* Starting with another sensor mask does not erase the log any more (every
+  segment header holds its mask; values it lacks come back as NaN).
 * Unknown commands and a start mask above 0x0F are rejected with ATT 0x13.
+* Capacity: spec.DL_CAPACITY_RECORDS (taken from the interface file).
 
 The original datalog configuration is restored at the end. The log itself is
 erased at the start of the test (as before).
@@ -40,6 +53,10 @@ RECONNECT_OVERHEAD_S = 12.0
 # Between the last record and the start of the measurement lie: up to one
 # interval, service discovery, the 3 s "nothing without start" check below.
 START_MARGIN_S = 30.0
+
+# The cut-off of the age filter is computed on whole seconds of the logger
+# clock; the expected record count is taken with this much room on each side.
+AGE_TOL_S = 3.0
 
 # phase 1 logs only these two values, phase 2 all four
 PARTIAL_MASK = spec.DL_TEMP | spec.DL_PRESSURE
@@ -202,6 +219,7 @@ async def run(dev, rep, args):
         # --------------------------------------------------------------
         rep.section("Alle Daten abrufen")
         await dev.restart_run()
+        t_run0 = time.monotonic()          # time zero of the time stamps, host side
         packets, last_packet_s = await collect_dump(dev, stream, mask, 0, args.idle)
         records, size, bad = parse_records(packets, mask)
 
@@ -226,24 +244,16 @@ async def run(dev, rep, args):
             rep.metric("datalog.completeness", len(records) / expected,
                        label="empfangen / erwartet")
 
+        all_ts = [r["t"] for r in records]
         if records:
-            ts = [r["t"] for r in records]
+            ts = all_ts
             deltas = [b - a for a, b in zip(ts, ts[1:])]
             rep.check("Zeitstempel streng aufsteigend",
                       all(d > 0 for d in deltas),
                       f"{sum(1 for d in deltas if d <= 0)} Rueckspruenge")
-            off = [d for d in deltas if d != args.interval]
-            rep.check(f"Abstand betraegt {args.interval}s",
-                      len(off) <= max(1, len(deltas) // 20),
-                      f"{len(off)} von {len(deltas)} abweichend")
-            # Seconds relative to the start of the measurement: everything
-            # was logged before it.
-            rep.check("Zeitstempel sind relativ zum Messstart (alle <= 0)",
-                      ts[-1] <= 0 and ts[0] < ts[-1],
-                      f"erster {ts[0]} s, letzter {ts[-1]} s")
-            rep.check("letzter Datensatz liegt kurz vor dem Messstart",
-                      -(args.interval + START_MARGIN_S) <= ts[-1] <= 0,
-                      f"letzter Datensatz {ts[-1]} s vor/bei Messstart")
+            rep.check("Datensaetze passen in den Speicher",
+                      len(records) <= spec.DL_CAPACITY_RECORDS,
+                      f"{len(records)} von hoechstens {spec.DL_CAPACITY_RECORDS} Datensaetzen")
 
             # Phase 1 had no CO2 and no humidity: those arrive as NaN, the
             # log must not have been erased by the mask change.
@@ -253,6 +263,48 @@ async def run(dev, rep, args):
                     early += 1
                 else:
                     break
+            phases = (("Teilmaske", ts[:early]), ("alle Groessen", ts[early:]))
+
+            # Inside a phase the records lie on one raster: every distance is
+            # the interval, or a whole multiple if a point was missed.
+            inside = [(name, [b - a for a, b in zip(part, part[1:])]) for name, part in phases]
+            off_raster = [(name, d) for name, ds in inside for d in ds
+                          if d <= 0 or d % args.interval]
+            rep.check("Abstaende innerhalb einer Phase sind Vielfache des Intervalls (feste Rasterung)",
+                      not off_raster,
+                      f"{len(off_raster)} Abstaende nicht auf dem Raster, z. B. {off_raster[:3]}"
+                      if off_raster else
+                      f"{sum(len(ds) for _, ds in inside)} Abstaende geprueft")
+            all_inside = [d for _, ds in inside for d in ds]
+            missed = [d for d in all_inside if d > args.interval]
+            rep.check(f"Abstand innerhalb einer Phase betraegt {args.interval}s",
+                      len(missed) <= max(1, len(all_inside) // 20),
+                      f"{len(missed)} von {len(all_inside)} Abstaenden groesser "
+                      "(ausgelassene Rasterpunkte)")
+            # The start command that changes the mask restarts the raster: the
+            # first record of phase 2 is one interval behind that command,
+            # which came after the reconnect. Last record of phase 1 and
+            # first of phase 2 are therefore at least one interval apart and
+            # at most the interval, the reconnect time and one more interval.
+            if 0 < early < len(ts):
+                jump = ts[early] - ts[early - 1]
+                rep.check("Phasenuebergang (Raster neu gestartet)",
+                          args.interval <= jump <= 2 * args.interval + RECONNECT_OVERHEAD_S,
+                          f"{jump} s zwischen letztem Datensatz der Teilmaske und erstem mit "
+                          f"allen Groessen (erlaubt {args.interval}.."
+                          f"{2 * args.interval + RECONNECT_OVERHEAD_S:.0f} s)")
+            else:
+                rep.skip("Phasenuebergang (Raster neu gestartet)",
+                         "eine der beiden Phasen ist leer")
+            # Seconds relative to the start of the measurement: everything
+            # was logged before it.
+            rep.check("Zeitstempel sind relativ zum Messstart (alle <= 0)",
+                      ts[-1] <= 0 and ts[0] < ts[-1],
+                      f"erster {ts[0]} s, letzter {ts[-1]} s")
+            rep.check("letzter Datensatz liegt kurz vor dem Messstart",
+                      -(args.interval + START_MARGIN_S) <= ts[-1] <= 0,
+                      f"letzter Datensatz {ts[-1]} s vor/bei Messstart")
+
             want_early = max(0.0, logged_partial - RECONNECT_OVERHEAD_S) / args.interval
             rep.check("Maskenwechsel loescht das Log nicht: frueher Teil ohne CO2/Feuchte (NaN)",
                       early >= 0.5 * want_early and early > 0,
@@ -288,14 +340,29 @@ async def run(dev, rep, args):
         # --------------------------------------------------------------
         if args.max_age:
             rep.section(f"Nur die letzten {args.max_age} Minuten abrufen")
+            t_ask = time.monotonic()
             packets, _ = await collect_dump(dev, stream, mask, args.max_age, args.idle)
             subset, _, _ = parse_records(packets, mask)
-            want = min(len(records), args.max_age * 60 / args.interval)
+            sub_ts = [r["t"] for r in subset]
             rep.check("Altersfilter liefert weniger Datensaetze",
                       0 < len(subset) <= len(records),
                       f"{len(subset)} von {len(records)}")
-            rep.near("Anzahl passt zum Altersfilter", len(subset), want,
-                     tol_rel=0.25, tol_abs=5)
+            # The firmware keeps records newer than (now - age) on its logger
+            # clock; "now" in seconds since the measurement start is the time
+            # that passed on our side since 0x01 was written.
+            cutoff = (t_ask - t_run0) - args.max_age * 60
+            lo = sum(1 for t in all_ts if t >= cutoff + AGE_TOL_S)
+            hi = sum(1 for t in all_ts if t >= cutoff - AGE_TOL_S)
+            rep.check("Anzahl passt zum Altersfilter",
+                      lo <= len(subset) <= hi,
+                      f"{len(subset)} Datensaetze, erwartet {lo}..{hi} "
+                      f"(Zeitstempel ab {cutoff:.0f} s +/-{AGE_TOL_S:.0f} s)")
+            rep.check("Altersfilter liefert die neuesten Datensaetze",
+                      bool(subset) and sub_ts == all_ts[-len(subset):],
+                      "die Antwort ist das Ende des vollstaendigen Abrufs"
+                      if subset and sub_ts == all_ts[-len(subset):]
+                      else f"erster {sub_ts[0] if sub_ts else None}, "
+                           f"Ende des Abrufs ab {all_ts[-len(subset):][0] if subset else None}")
 
         await dev.clear_run()
 

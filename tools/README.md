@@ -7,13 +7,17 @@ Umstieg von v1 und für neue Boards. Der Gerätename im UICR bleibt erhalten.
 **Noch nicht an einem Board ausprobiert**, nur im Probelauf (`--dry-run`).
 
 ```
-python tools/flash_v2.py [--build-dir build_v2_fota] [--serial A19] [--snr NR]
+python tools/flash_v2.py [--build-dir build_v2_fota] [--serial A19|AB19] [--snr NR]
                          [--loop] [--allow-dev-key] [--dry-run] [--history DATEI]
 ```
 
 - Ohne `--serial` bleibt der Name, wie er ist. `--serial` schreibt die Seriennummer
-  nur auf ein Board, das noch keine hat.
-- `--loop`: viele Boards nacheinander, Enter für das nächste.
+  (ein oder zwei Buchstaben + zwei Ziffern, z. B. `A19` oder `AB19`) nur auf ein Board,
+  das noch keine hat.
+- `--loop`: viele Boards nacheinander, Enter für das nächste. Ohne `--serial` behält jedes Board
+  seinen Namen. Mit `--serial W01` bekommen neue Boards W01, W02, W03, …: Die Nummer zählt nur nach
+  einem erfolgreich geflashten Board weiter, nach 99 ist Schluss. Statt Enter lässt sich eine andere
+  Nummer eintippen (z. B. `W07` + Enter); das Board wird dann sofort damit geflasht und von dort aus weitergezählt.
 - `--allow-dev-key`: nötig, solange der Build mit dem öffentlichen Schlüssel von
   MCUboot signiert ist. Solche Boards nicht ausliefern.
 - Protokoll in `tools/flash_v2_history.csv` (wird nur ergänzt).
@@ -80,3 +84,69 @@ Darunter die Befunde:
 
 Die letzte Zeile fasst Fehler, Warnungen und Hinweise zusammen. Unbekannte
 Konstrukte in den Experimenten führen zu einer Warnung, nie zu einem Absturz.
+
+## fota_update.py
+
+Spielt ein neues Image per Bluetooth (MCUmgr/SMP) auf ein phyphox:mini mit Firmware v2:
+Image in den zweiten Slot laden, als „test“ markieren, Reset, warten, Image-Liste prüfen.
+Anders als `ble_ota_flasher/batch_ota_update.py` (Firmware v1) bestätigt das Skript das neue Image
+**nie von außen**: Firmware v2 bestätigt sich nach einem Selbsttest selbst. Bleibt die Bestätigung aus,
+kehrt der Bootloader beim nächsten Reset zur alten Version zurück.
+
+```
+python tools/fota_update.py <dfu_application.zip | app.signed.bin> (--board A50 | --address ADRESSE)
+                            [--expect confirmed|rollback] [--wait SEK] [--scan SEK]
+python tools/fota_update.py (--board A50 | --address ADRESSE) --list
+python tools/fota_update.py (--board A50 | --address ADRESSE) --reset
+```
+
+- `--board` ist der Name ohne Präfix (z. B. `A50`), `--address` die BLE-Adresse. Eines von beiden ist nötig.
+- `--list` zeigt nur die Image-Liste, `--reset` sendet nur einen Reset und zeigt danach die Image-Liste.
+- `--expect confirmed` (Standard): Das neue Image muss laufen und bestätigt sein.
+  `--expect rollback`: für den Rückfall-Test mit einem Image, das sich nicht bestätigt
+  (`overlays/fota_no_confirm.conf`). Das neue Image muss unbestätigt laufen, nach einem zweiten Reset
+  muss wieder die alte Version laufen.
+- `--wait` (Standard 240 s): so lange auf das Board warten (Tausch der Slots, Selbsttest).
+  `--scan` (Standard 60 s): Suchdauer.
+- Braucht `pip install smpclient bleak`. Exit-Code 0, wenn die Erwartung erfüllt ist.
+
+## rtt_log.py
+
+Zeichnet das RTT-Log des Debug-Builds auf, auf Wunsch ab einem Reset. Farbcodes werden entfernt.
+
+```
+python tools/rtt_log.py [--seconds 15] [--reset] [--out DATEI] [--grep REGEX]
+                        [--device NRF52832_XXAA] [--build build_v2_debug]
+```
+
+- `--seconds`: Aufnahmedauer nach dem Anhängen oder Reset (Standard 15 s).
+- `--reset`: Board vor der Aufnahme über die Debug-Schnittstelle zurücksetzen. Das Log beginnt dann mit der
+  ersten Zeile nach dem Start. Davor kann der Rest eines älteren Logs stehen, der noch im Puffer lag.
+- `--out`: das bereinigte Log zusätzlich in eine Datei schreiben. `--grep`: nur Zeilen zeigen, die auf den regulären Ausdruck passen.
+- `--build`: Build-Ordner der Firmware auf dem Board. Aus der Map-Datei wird die Adresse des RTT-Blocks gelesen.
+  Ohne sie sucht die J-Link-Software im RAM und findet unter Umständen den Rest einer früher geflashten Firmware.
+- Braucht die SEGGER J-Link-Software und `pip install pylink-square`.
+- Gelesen wird über `tools/jlink_rtt.py` mit 1000 kHz SWD-Takt, nicht mit `JLinkRTTLogger`. Grund: Hält die
+  J-Link-Software den Chip für lesegeschützt, fragt sie, ob sie ihn entsperren soll, und das löscht Flash und
+  UICR (also auch den Gerätenamen). `jlink_rtt.py` beantwortet die Frage mit Nein, gibt ihren Text aus, und
+  das Skript bricht ab. Bei 3000 und 4000 kHz traten am Board A50 Lesefehler auf und einmal in 150
+  Verbindungen diese Frage, bei 1000 und 2000 kHz nicht (gemessen am 12. November 2026).
+
+## tests/unit/run_on_board.py
+
+Liegt nicht in `tools/`, gehört aber dazu: Flasht die Unit-Test-Apps aus `build_ut_hex/` nacheinander auf ein
+Board und sammelt ihre Ausgabe über SEGGER RTT.
+
+```
+source tools/env.sh && tests/unit/build_for_board.sh      # zuerst bauen
+python tests/unit/run_on_board.py [TEST ...] [--timeout 60]
+```
+
+- Ohne Namen laufen alle Tests, sonst nur die genannten (z. B. `bthome app_sm`). `--timeout`: Sekunden je Test.
+- Die Ausgabe jedes Tests steht in `build_ut_hex/<name>.rtt.log`.
+- Braucht `nrfjprog`, die SEGGER J-Link-Software und `pip install pylink-square`. RTT wird wie bei `rtt_log.py`
+  über `tools/jlink_rtt.py` gelesen.
+- Eine Test-App ersetzt die Firmware auf dem Board: danach die Firmware neu flashen. Das UICR mit dem Namen
+  bleibt. Das Skript liest das Wort mit der Seriennummer vor dem ersten und nach dem letzten Test und endet
+  mit Exit-Code 2, wenn es sich geändert hat.
+- Exit-Code 0 nur, wenn alle Tests bestanden sind.

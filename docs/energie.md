@@ -19,9 +19,36 @@ größtenteils noch leer. Bekannt sind frühere Messungen:
     Projektnotizen nennen 5,5 µA für „Power Down“. Ob „Idle“ und „Power Down“ derselbe Zustand sind, geht aus den
     Quellen nicht hervor. Das klärt die PPK2-Messung.
 
+## Messwerte v2 (2026-11-13)
+
+Board A50, Firmware 2.0.0 (`build_v2_fota`), PPK2 als Amperemeter, 2,994 V an VIN, J-Link abgezogen. Windows-PC als
+Gegenstelle. Alle Zustände in einem Durchgang ohne Neustart dazwischen, je 60 s (Advertising 120 s). Rohwerte:
+`tools/power/results/summary.csv`.
+
+| Zustand | Mittel | Median | Bemerkung |
+|---------|--------|--------|-----------|
+| Advertising, 2 s Intervall | **12,8 µA** | 7,1 µA | Datenlogger aus. Ereignis alle 2,0 s, je ca. 3,6 ms und 10,5 µC |
+| Schnelles Advertising nach dem Trennen | 200 µA | 6,8 µA | 15 s ab `disconnect()`; Windows hält die Verbindung davon noch ca. 3,1 s |
+| Verbunden, keine Messung | 17,4 µA | 7,1 µA | Aufwachen etwa alle 450 ms (Peripheral Latency) |
+| HDC1080, 1 s | 28,8 µA | 7,0 µA | etwa 11 µA mehr als „verbunden“ |
+| STCC4, 1 s | 929 µA | 71 µA | der Sensor zieht bei jeder Messung etwa 3,4 mA |
+| LSM6DSR, 104 Hz, Acc+Gyr, float | 1,53 mA | 1,33 mA | Grundlast nie unter 1,22 mA: der Sensor selbst (Datenblatt: ca. 1,2 mA im High-Performance-Modus) |
+| LSM6DSR, 6667 Hz, Acc+Gyr, int16 | 5,05 mA | 5,12 mA | |
+| BMP581, Standardkonfiguration (1x OS) | 1,71 mA | 1,67 mA | Continuous-Modus, ca. 500 Werte/s |
+| Datenlogger, alle 4 Sensoren, alle 10 s | 102 µA | 7,3 µA | getrennt; etwa 0,9 mC je Datensatz, fast alles STCC4 |
+
+Abgeleitet (gerechnet, nicht gemessen):
+
+- Datenlogger mit allen Sensoren alle 300 s (Standard): 12,8 µA + 0,9 mC / 300 s ≈ **16 µA**.
+- Grobe Laufzeit mit 220 mAh: nur Advertising ≈ 17 000 h ≈ 2 Jahre, mit Datenlogger (300 s) ≈ 13 700 h ≈ 1,6 Jahre.
+  Selbstentladung und der Kapazitätsverlust der Zelle bei Stromspitzen sind nicht berücksichtigt.
+- Advertising im Ruhezustand ist mit 12,8 µA gleich dem früheren v1-Wert (12,7 µA, nicht mit PPK2 gemessen).
+
 !!! note "Noch offen"
-    Es gibt keine Messung der v2-Firmware. Die Tabelle v1 gegen v2 (Plan, Schritt F2), Stromverläufe einer Notification und
-    eines Datalog-Schreibvorgangs sowie die Laufzeitabschätzung je Nutzungsszenario fehlen.
+    Die v1-Firmware ist nicht mit dem PPK2 nachgemessen, die Tabelle v1 gegen v2 (Plan, Schritt F2) gibt es also nur
+    für das Advertising. Mögliche Einsparungen, nicht umgesetzt: LSM6DSR bei niedrigen Raten im Low-Power- bzw.
+    Normal-Modus statt High-Performance; BMP581 nicht im Continuous-Modus, sondern mit einer festen, kleineren Rate.
+    Gemessen mit Windows als Gegenstelle; mit Handys können die Verbindungsparameter und damit „verbunden“ anders ausfallen.
 
 ## Messanleitung
 

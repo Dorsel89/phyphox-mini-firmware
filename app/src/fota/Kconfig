@@ -43,6 +43,13 @@ config PHYFOB_FOTA_CONFIRM_NEEDS_SENSORS
 	  Drawback: a board with a broken or missing sensor can no longer
 	  keep any update.
 
+config PHYFOB_FOTA_TEST_NEVER_CONFIRM
+	bool "Test only: never confirm a new image"
+	help
+	  Builds an image that fails its self test on purpose, to try out the
+	  return to the previous image (overlays/fota_no_confirm.conf). Never
+	  ship such a build.
+
 config PHYFOB_FOTA_MIN_BATTERY_MV
 	int "Refuse an upload below this battery voltage [mV], 0 = never"
 	default 2440

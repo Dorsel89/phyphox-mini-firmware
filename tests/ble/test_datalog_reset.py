@@ -18,10 +18,19 @@ between:
 ble_ota_flasher uses) and skips with a message if that is not possible. It
 does nothing to the board in that case.
 
-What is compared: the raw log records (without time stamps, which are relative
-to the start of the measurement and therefore differ between connections), the
-spacing of the time stamps and the datalog settings. Records added after the
-reset come after the old ones and are ignored.
+What is compared: the raw log records (values only, without time stamps, which
+are relative to the start of the measurement and therefore differ between
+connections), the spacing of the time stamps and the datalog settings. Records
+added after the reset come after the old ones.
+
+Record format 2 keeps no time in the records. The old records come back at the
+same distances because their segment headers hold the logger clock, and the
+logger clock of the new session continues where the log left off: its first
+record lies two intervals behind the last record before the reset (one
+interval for the continuation, one for the raster of the new session) plus the
+uptime that had passed when the logger started, a second or so. This test
+sends no wall-clock time, so the old records are placed on the logger clock
+and not by real time.
 """
 import asyncio
 import json
@@ -30,11 +39,15 @@ import struct
 import sys
 
 from minitest import spec, store
+from minitest.ble import reset_unavailable, smp_reset      # noqa: F401 - shared helpers
 from minitest.runner import standalone
 from test_datalog import collect_dump, parse_state, record_offline
 
 DEFAULT_STATE = os.path.join(os.path.dirname(store.DEFAULT_PATH), "datalog_reset_state.json")
 REBOOT_WAIT_S = 5.0
+# Uptime that may have passed when the logger starts after a reset (the first
+# record is due one interval after that). Measured: below one second.
+BOOT_SLACK_S = 3
 
 
 def extra(p):
@@ -69,30 +82,6 @@ async def read_log(dev, mask, idle):
         packets, _ = await collect_dump(dev, stream, mask, 0, idle)
         await dev.clear_run()
     return raw_records(packets, mask)
-
-
-def reset_unavailable(dev):
-    """Why a reset over BLE is not possible, or None."""
-    if not dev.has_service(spec.SMP_SERVICE):
-        return ("kein SMP-Service: Build ohne Bootloader. Zweiphasig testen: "
-                "--phase before, Strom trennen, --phase after")
-    try:
-        import smpclient                                   # noqa: F401
-    except ImportError:
-        return "Python-Paket smpclient fehlt (pip install smpclient)"
-    return None
-
-
-async def smp_reset(address, timeout=30.0):
-    from smpclient import SMPClient
-    from smpclient.generics import error
-    from smpclient.requests.os_management import ResetWrite
-    from smpclient.transport.ble import SMPBLETransport
-
-    async with SMPClient(SMPBLETransport(), address, timeout) as client:
-        response = await client.request(ResetWrite(), timeout)
-        if error(response):
-            raise RuntimeError(f"SMP-Reset fehlgeschlagen: {response}")
 
 
 async def phase_before(dev, rep, args):
@@ -137,7 +126,8 @@ async def phase_after(dev, rep, args, saved):
     rep.check("kein Datensatz ging verloren", len(after) >= len(before),
               f"{len(after)} nach, {len(before)} vor dem Reset")
 
-    # time stamps differ (relative to the new measurement start), values do not
+    # time stamps differ (relative to the new measurement start), values do not;
+    # the distances between the old records do not change either
     n = min(len(before), len(after))
     same = sum(1 for a, b in zip(before[:n], after[:n]) if a[4:] == b[4:])
     rep.check("die alten Datensaetze stehen unveraendert am Anfang", same == len(before),
@@ -146,6 +136,33 @@ async def phase_after(dev, rep, args, saved):
     dt_after = [b - a for a, b in zip(times(after[:n]), times(after[:n])[1:])]
     rep.check("Zeitabstaende der alten Datensaetze unveraendert", dt_before[:n - 1] == dt_after,
               f"{sum(1 for a, b in zip(dt_before, dt_after) if a != b)} abweichend")
+
+    # The logger clock continues after the last stored record: one interval for
+    # the continuation, one more until the first record of the new raster, plus
+    # the uptime at which the logger started.
+    #
+    # The first new record is not always the first one after the reset: logging
+    # pauses while a phone is connected, and between the readout before the
+    # reset and the reset itself the fob may log again. Those records follow a
+    # jump as long as the connection lasted (seen: 10 and 11 s). The reset is
+    # the last jump in the log - after it nothing interrupts the logging until
+    # this readout.
+    iv = want["interval_s"]
+    t_new = times(after)[len(before) - 1:] if before else []
+    jumps = [b - a for a, b in zip(t_new, t_new[1:]) if b - a != iv]
+    if iv and jumps:
+        jump = jumps[-1]
+        earlier = (f"; davor {len(jumps) - 1} Sprung/Spruenge von {jumps[:-1]} s (Pause, "
+                   f"waehrend die Verbindung zum Auslesen bestand)" if len(jumps) > 1 else "")
+        rep.check("Uhr des Loggers laeuft nach dem Reset nahtlos weiter",
+                  2 * iv <= jump <= 2 * iv + BOOT_SLACK_S and len(jumps) <= 2,
+                  f"{jump} s zwischen dem letzten Datensatz vor und dem ersten nach dem Reset "
+                  f"(erwartet {2 * iv}..{2 * iv + BOOT_SLACK_S} s){earlier}")
+        rep.metric("datalog_reset.clock_jump_s", jump, unit="s",
+                   label="Sprung der Logger-Uhr beim Reset")
+    else:
+        rep.skip("Uhr des Loggers laeuft nach dem Reset nahtlos weiter",
+                 "nach dem Reset wurde noch kein neuer Datensatz aufgezeichnet")
 
     rep.section("Aufraeumen")
     if not args.restore:
@@ -183,7 +200,9 @@ async def run(dev, rep, args):
         rep.section("Reset ueber BLE")
         reason = reset_unavailable(dev)
         if reason:
-            rep.skip("Log ueberlebt einen Reset", reason)
+            rep.skip("Log ueberlebt einen Reset",
+                     reason + " - zweiphasig testen: --phase before, Strom trennen, "
+                              "--phase after")
             return
 
     saved = await phase_before(dev, rep, args)

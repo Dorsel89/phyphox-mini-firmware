@@ -1,0 +1,11 @@
+{
+  "flash": false,
+  "cal_enabled": false,
+  "cal_t_min": 0.0,
+  "cal_t_max": 15.0,
+  "cal_ref_ppm": 420.0,
+  "cal_again": false,
+  "cal_retry_min": 10.0,
+  "scan_seconds": 30.0,
+  "auto_pause_s": 20.0
+}

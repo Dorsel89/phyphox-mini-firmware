@@ -189,8 +189,12 @@ def render_frame(doc, frame, title=None):
             meaning.append("Reihenfolge %s" % f["order"])
         if get(f, "description"):
             meaning.append(para(f["description"]))
+        size = type_size(doc, get(f, "type"))
+        if size and get(f, "max_count"):
+            # variable length: none up to max_count elements
+            size = "0–%d" % (size * f["max_count"])
         rows.append([code(get(f, "name")), get(f, "offset", default="–"), code(get(f, "type")),
-                     get(f, "unit", default="–"), type_size(doc, get(f, "type")) or "–",
+                     get(f, "unit", default="–"), size or "–",
                      "; ".join(meaning) or "–"])
     doc.table(["Feld", "Offset", "Typ", "Einheit", "Bytes", "Bedeutung"], rows)
 

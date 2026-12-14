@@ -34,3 +34,6 @@ ZBUS_CHAN_DEFINE(bthome_chan, struct bthome_msg, NULL, NULL,
 
 ZBUS_CHAN_DEFINE(battery_chan, struct battery_msg, NULL, NULL,
 		 ZBUS_OBSERVERS_EMPTY, ZBUS_MSG_INIT(.percent = 100));
+
+ZBUS_CHAN_DEFINE(time_sync_chan, struct time_sync_msg, NULL, NULL,
+		 ZBUS_OBSERVERS_EMPTY, ZBUS_MSG_INIT(.utc_ms = 0));

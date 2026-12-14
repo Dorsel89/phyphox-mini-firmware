@@ -2,7 +2,10 @@
 
 > **Diese Suite ist noch nie gegen ein v2-Gerät gelaufen.** Sie wurde aus dem
 > v2-Code in `app/src/` und aus `phyfob-interface.yaml` abgeleitet und ist nur
-> auf Syntax geprüft (`py_compile`, `--help`, Import von `minitest.spec`). Was
+> auf Syntax geprüft (`py_compile`, `--help`, Import von `minitest.spec`); die
+> Auswertung von `test_datalog_time.py` ist zusätzlich mit selbst erzeugten
+> Messreihen und einem Software-Modell des Loggers durchgespielt (prüft die Tests,
+> nicht die Firmware). Was
 > sie als Annahme über die Firmware macht, steht unten im Abschnitt
 > „Annahmen“. Beim ersten Lauf gegen ein Board ist ein Fehlschlag ebenso gut ein
 > Fehler in einem Test wie ein Fehler in der Firmware.
@@ -73,6 +76,10 @@ Jedes Skript läuft auch allein:
 ```bash
 python test_lsm6dsr.py --board A19
 python test_datalog.py --board A19 --log-seconds 300 --interval 2
+python test_datalog_reset.py --board A19
+python test_datalog_time.py --board A19              # Reset über SMP
+python test_datalog_time.py --board A19 --reset cmd --reset-cmd "nrfjprog --family NRF52 --reset"
+python test_datalog_time.py --board A19 --reset manual   # Strom von Hand trennen
 ```
 
 ## Was geprüft wird
@@ -85,8 +92,9 @@ python test_datalog.py --board A19 --log-seconds 300 --interval 2
 | `test_hdc1080.py` | Temperatur und Feuchte plausibel, **Intervall-Einstellung schlägt auf die gemessene Abtastrate durch**, Erkennung eines nicht antwortenden Sensors |
 | `test_stcc4.py` | CO2 plausibel und nicht eingefroren, Intervall-Einstellung, Erkennung durchgehender Nullwerte |
 | `test_lsm6dsr.py` | Paketlänge folgt `event_size` (float und int16), alle Messbereiche, Datenraten, Enable-Bits, **Referenzmessung von Rauschen und Offset** |
-| `test_datalog.py` | Konfiguration schreiben und zurücklesen, **ungültige Befehle → `0x13`**, Aufzeichnen ohne Verbindung mit **Maskenwechsel ohne Löschen (fehlende Werte = NaN)**, **Abruf nur bei laufender Messung**, vollständiger Abruf mit relativen Zeitstempeln, Altersfilter, Wiederherstellung der alten Einstellung |
-| `test_datalog_reset.py` | **Das Log überlebt einen Reset** (Einstellungen und Datensätze). Reset über den SMP-Service (nur Build mit Bootloader, braucht `smpclient`), sonst überspringt sich der Test; zweiphasig mit Stromunterbrechung über `--phase before` / `--phase after` |
+| `test_datalog.py` | Konfiguration schreiben und zurücklesen, **ungültige Befehle → `0x13`**, Aufzeichnen ohne Verbindung mit **Maskenwechsel ohne Löschen (fehlende Werte = NaN)**, **Abruf nur bei laufender Messung**, vollständiger Abruf mit relativen Zeitstempeln, **feste Rasterung (Abstände innerhalb einer Phase streng, Phasenübergang getrennt)**, Altersfilter (Anzahl aus den Zeitstempeln berechnet), Wiederherstellung der alten Einstellung |
+| `test_datalog_reset.py` | **Das Log überlebt einen Reset** (Einstellungen und Datensätze), **die Logger-Uhr läuft nahtlos weiter** (erster neuer Datensatz zwei Intervalle hinter dem letzten alten). Reset über den SMP-Service (nur Build mit Bootloader, braucht `smpclient`), sonst überspringt sich der Test; zweiphasig mit Stromunterbrechung über `--phase before` / `--phase after` |
+| `test_datalog_time.py` | **Sitzungen und Uhrzeit des Datenloggers** (Satzformat 2): vier Sitzungen mit drei Resets und einer **gefälschten Uhr** (das phyphox-Ereignis mit Systemzeit, `--gap` = 3600 s später, ohne zu warten). Prüft: C exakt vor dem Messstart, B direkt vor C, **A liegt `--gap` s früher – die Datensätze vor und nach Ankunft der Zeit (rückwirkend)**, eine zweite, falsche Zeit in derselben Sitzung wird ignoriert, Abruf der letzten Minute enthält B und C, nicht A, und ein Abruf **mit 1-Byte-Ereignis (ohne Zeit)** setzt alle Sitzungen ohne Lücke. Reset über SMP, sonst `--reset cmd` / `--reset manual`; ohne Reset-Möglichkeit überspringt sich der Test, bevor er das Board anfasst. 4 bis 8 Minuten |
 
 ### Das Wichtigste zum Verständnis
 
@@ -104,6 +112,29 @@ kehrt sofort zurück, die Pakete kommen danach.
 
 **Aufzeichnung pausiert bei bestehender Verbindung.** Deshalb trennt
 `test_datalog.py` die Verbindung, wartet und verbindet sich neu.
+
+**Satzformat 2: die Datensätze tragen keine Zeit.** Ein Segment-Header sagt, wann
+der erste Datensatz dahinter aufgenommen wurde; die folgenden liegen im
+Aufzeichnungsintervall dahinter. Die Datensätze liegen auf einem festen Raster
+(Start + n × Intervall). Folgen für die Tests: Innerhalb einer Aufzeichnungsphase
+ist der Abstand genau das Intervall (oder ein Vielfaches, wenn ein Rasterpunkt
+ausfiel). Pausiert die Aufzeichnung, weil ein Telefon verbunden war, bleibt der
+Abstand ein Vielfaches des Intervalls. Ein **Startbefehl startet das Raster neu**
+(erster Datensatz ein Intervall nach dem Befehl), über einen solchen Übergang
+hinweg ist jeder Abstand ab einem Intervall möglich. Nach einem Reset läuft die
+Logger-Uhr eins hinter dem letzten Datensatz weiter, der erste neue Datensatz liegt
+also zwei Intervalle dahinter plus die Betriebszeit beim Start (unter einer
+Sekunde gemessen). Wie lange das Board ohne Strom war, kennt die Uhr nicht.
+
+**Uhrzeit kommt aus dem phyphox-Ereignis.** phyphox schreibt auf `cddf0004` 17 Byte
+(Ereignis, Experimentzeit, Systemzeit in ms, beide int64 **big endian**; gebaut von
+`spec.phyphox_event()`). Nur die **erste** Zeit einer Sitzung (= seit dem letzten
+Reset) zählt, sie datiert alle Datensätze der Sitzung, auch die vor ihrer Ankunft.
+Der Abruf legt Sitzungen, die ihre Zeit kennen, in echtem Abstand ab, wenn auch
+der abrufende Client eine Zeit gesendet hat; eine Sitzung ohne Zeit steht direkt vor
+der Sitzung, die ihr folgt; schickt der Client nur das 1-Byte-Ereignis, folgen alle
+Sitzungen ohne Lücke aufeinander. Das Layout ist **noch nicht mit der echten
+phyphox-App bestätigt** (Android/iOS).
 
 **Ungültiges wird abgelehnt.** v1 nahm jede Config stillschweigend an. v2
 antwortet mit ATT-Fehler `0x13` (Value Not Allowed) und ändert nichts;
@@ -160,6 +191,12 @@ bewusst fehl und erklären im Detailtext, was los ist:
 | `cddf1022` `0x01`: mindestens 5 Byte, min ≥ 6, min ≤ max, Timeout ≥ 10, sonst `0x13`; hat Vorrang bis zum Verbindungsende | `device_settings.c: ble_device_settings_write`, `pick_param` |
 | Datalog: Befehl > `0x04` oder Start mit Maske > `0x0F` → `0x13`; Frame über 4 Byte → `0x0D` | `datalog.c: datalog_validate_cmd`, `gatt.c: datalog_cfg_write` |
 | Datalog-Abruf nur bei laufender Messung und abonniertem `cddf1010`; Zeitstempel relativ zum Messstart | `datalog.c: dump` |
+| Datensätze auf festem Raster; Startbefehl startet das Raster neu, Pause bei Verbindung lässt Rasterpunkte aus (Abstand bleibt ein Vielfaches des Intervalls) | `datalog.c: tick_start`, `tick_work_handler`, `log_append` |
+| Nach einem Reset: Logger-Uhr = letzter Datensatz + ein Intervall, erster neuer Datensatz ein Intervall plus Betriebszeit später (zwei Intervalle + 0…3 s hinter dem letzten alten) | `datalog.c: ring_scan`, `init_work_handler` |
+| Zeit aus dem 17-Byte-Ereignis (`>Bqq`, 2020…2100), nur die erste je Sitzung, datiert die Sitzung rückwirkend; Segment-Header sofort bei Ankunft | `app_time.h`, `gatt.c: run_ctrl_write`, `datalog.c: sync_work_handler` |
+| Abruf: Sitzung mit Zeit bei Leser mit Zeit in echtem Abstand, Sitzung ohne Zeit direkt vor der folgenden, Leser ohne Zeit (1 Byte) setzt alles lückenlos | `datalog.c: segment_shift`, `look_ahead`, `dump` |
+| Höchstalter des Abrufs bezieht sich auf diese Zeitstempel | `datalog.c: dump` (`cutoff`) |
+| Kapazität höchstens 158 340 Datensätze (3 Plätze je Segment-Header gehen ab) | `spec.DL_CAPACITY_RECORDS` aus der YAML |
 | Maskenwechsel löscht nicht; Abruf-Layout folgt der aktuellen Maske, fehlende Werte sind NaN | `datalog.c: cmd_work_handler`, `datalog_record.c` |
 | Log und Einstellungen überleben einen Reset | `datalog.c: ring_scan`, `cfg_setting_set` |
 | Reset über BLE nur per SMP (`os reset`), SMP-Service nur im Build mit Bootloader | `fota/Kconfig`, `ble/adv.c` |
@@ -227,7 +264,7 @@ Die Seite läuft nur lokal (127.0.0.1) und bietet:
   das noch nicht in `hwcheck.jsonl` steht
 - **Dauerbetrieb** – wiederholt das immer wieder: neue Boards einfach auf die
   Fensterbank legen, jedes wird einmal getestet
-- **Boardliste** (`A19, A20-A25, B03`) – sucht genau diese und testet sie, auch
+- **Boardliste** (`A19, A20-A25, B03, AB01-AB05`) – sucht genau diese und testet sie, auch
   wenn sie schon getestet wurden
 - **Alle in Reichweite testen**, **Stopp**
 - Tabelle aller Boards mit Zeichen je Sensor (Fehlertext als Tooltip, Klick auf die
@@ -326,7 +363,7 @@ tests/
       report.py     Prüfungen und Messwerte sammeln und ausgeben
       store.py      die fortlaufende JSONL-Sammeldatei
       runner.py     Rahmen, damit jedes Skript auch allein läuft
-    test_*.py       je ein Sensor, dazu test_config.py und test_datalog_reset.py
+    test_*.py       je ein Sensor, dazu test_config.py, test_datalog_reset.py und test_datalog_time.py
     run_all.py      alles in einer Verbindung, ein gemeinsamer run_id
     hwcheck.py      Hardware-Schnelltest, eigene Sammeldatei hwcheck.jsonl
     hwcheck_server.py, hwcheck_ui.html   Steuerseite im Browser
@@ -349,6 +386,7 @@ Die Skripte räumen hinter sich auf: Sensoren werden abgeschaltet, die
 Datalog-Konfiguration wird auf den vorgefundenen Stand zurückgesetzt
 (abschaltbar mit `--no-restore`). Der Datalog-Inhalt selbst wird zu Testbeginn
 **gelöscht** (`0x03`), und `test_datalog_reset.py` startet im Modus `auto` einen
-echten Neustart des Boards über SMP (nur wenn der SMP-Service da ist). Die Forced Recalibration des STCC4 wird
+echten Neustart des Boards über SMP (nur wenn der SMP-Service da ist);
+`test_datalog_time.py` löscht das Log ebenfalls und hinterlässt die Sitzungen A bis D darin (vier Resets). Die Forced Recalibration des STCC4 wird
 **nicht** automatisch ausgeführt, weil sie die Sensorkalibrierung dauerhaft
 verändert.

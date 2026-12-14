@@ -141,11 +141,29 @@ Signaturart ist ECDSA P-256 (v1: RSA-2048 mit dem ebenfalls öffentlichen Standa
 [sysbuild.conf](../../app/sysbuild.conf) keine Schlüsseldatei steht, nimmt der Build die Datei `root-ec-p256.pem`
 aus dem MCUboot-Quelltext und warnt beim Bauen („Using default MCUboot signing key file“).
 
-!!! note "Noch offen"
-    Ein eigener Schlüssel ist noch nicht erzeugt. Der Arbeitsplan (Schritt E3) sieht vor: Schlüssel mit
-    `imgtool keygen -t ecdsa-p256` erzeugen, **außerhalb des Repos** aufbewahren, Pfad über
-    `SB_CONFIG_BOOT_SIGNATURE_KEY_FILE` angeben, Sicherung an zwei Orten. Geht der Schlüssel verloren, lassen sich
-    die Geräte nur noch per Kabel aktualisieren.
+Seit dem 13. November 2026 gibt es einen eigenen Schlüssel (ECDSA P-256, erzeugt mit `imgtool keygen -t ecdsa-p256`).
+Die Datei liegt **außerhalb des Repos** und wird nie eingecheckt. Der Pfad steht deshalb nicht in `sysbuild.conf`,
+sondern wird beim Bauen übergeben:
+
+```bash
+rm -rf build_v2_fota
+west build -b phyfob/nrf52832 -d build_v2_fota --sysbuild app --   -DSB_CONFIG_BOOT_SIGNATURE_KEY_FILE=\"<absoluter Pfad>/phyphox-mini-signing.pem\"
+```
+
+Prüfen:
+
+- Die Warnung „Using default MCUboot signing key file“ erscheint beim Bauen nicht.
+- `python tools/flash_v2.py --dry-run` meldet „Schlüssel: eigener Schlüssel“.
+- `imgtool.py verify -k <Schlüsseldatei> build_v2_fota/app/zephyr/zephyr.signed.bin` meldet „Image was correctly validated“.
+
+!!! danger "Schlüssel sichern"
+    Der öffentliche Teil steckt fest im Bootloader jedes so geflashten Boards. **Jedes spätere Update** muss mit
+    derselben Datei signiert werden. Geht sie verloren, lassen sich die Boards nur noch per Kabel aktualisieren.
+    Wird sie öffentlich, kann jeder in Bluetooth-Reichweite eigene Firmware aufspielen (SMP verlangt keine
+    Anmeldung). Deshalb zwei Sicherungen an getrennten Orten, nicht in einem geteilten oder öffentlichen Ordner.
+
+Boards, die mit dem Entwicklungsschlüssel geflasht wurden, nehmen Images mit dem eigenen Schlüssel nicht an und
+müssen einmal per Kabel neu geflasht werden.
 
 ## Stromsparen
 
@@ -161,7 +179,7 @@ aus dem MCUboot-Quelltext und warnt beim Bauen („Using default MCUboot signing
 - Test der [Update-Anleitung](../firmware-update.md) (Handy und PC); sie ist geschrieben, aber nicht ausprobiert,
 - Test des Flash-Skripts für den einmaligen Umstieg von v1 per Kabel
   ([Flashen](../bauen-und-flashen.md#flashen)); es ist geschrieben, aber nur im Probelauf gelaufen,
-- der eigene Signierschlüssel.
+- ein Update per Funk mit dem eigenen Schlüssel (bisher nur mit dem Entwicklungsschlüssel ausprobiert).
 
 ## Wo im Code?
 

@@ -103,8 +103,9 @@ phyphox schreibt die Befehle auf die Characteristic `cddf0004`. Der Automat wend
   und `run_ctrl_chan` (Sensoren folgen).
 
 !!! note "Noch offen"
-    Der Arbeitsplan (Schritt B2) verlangt Unit-Tests für alle Übergänge auf `native_sim`. Diese Tests
-    gibt es noch nicht (`tests/unit/` ist leer). Der Plan nennt außerdem einen optionalen Unterzustand
+    Der Arbeitsplan (Schritt B2) verlangt Unit-Tests für alle Übergänge auf `native_sim`. Die Tests
+    stehen in `tests/unit/app_sm` (16 Tests). Gelaufen sind sie am Board (A50, 11. November 2026, alle
+    bestanden), nicht auf `native_sim`. Der Plan nennt außerdem einen optionalen Unterzustand
     `READOUT` für das Auslesen des Datalogs. Er ist nicht umgesetzt.
 
 ## Wo im Code?

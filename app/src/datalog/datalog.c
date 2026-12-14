@@ -7,18 +7,29 @@
  *
  * Ring buffer (byte formats: datalog_record.h)
  *   The partition is used sector by sector. Before a sector is written it is
- *   erased and gets a header with a sequence number one higher than that of
- *   the sector before. After a reset the sector with the highest sequence
- *   number is the one in use, and the first empty slot in it is where
- *   writing continues - nothing has to be remembered anywhere else, and the
- *   log survives resets and firmware updates. When the ring is full, the
- *   oldest sector is the next one to be erased.
+ *   erased and gets a segment header with a sequence number one higher than
+ *   that of the sector before. After a reset the sector with the highest
+ *   sequence number is the one in use, and the first empty slot in it is
+ *   where writing continues - nothing has to be remembered anywhere else,
+ *   and the log survives resets and firmware updates. When the ring is full,
+ *   the oldest sector is the next one to be erased.
  *
  * Time
- *   The device has no real-time clock. Records carry the seconds of a
- *   "logger clock" that runs with the uptime and, after a reset, carries on
- *   one second after the last stored record. So the time axis is exact
- *   within one power cycle; a pause without power shows up as no gap at all.
+ *   Records carry no time. A segment header says when the first record
+ *   behind it was taken and how far apart the records are; a new header is
+ *   written whenever that no longer holds (first record after a reset, other
+ *   interval or selection, a pause while a phone was connected).
+ *
+ *   The device has no real-time clock. The "logger clock" in the headers
+ *   runs with the uptime and, after a reset, carries on where the last
+ *   stored record left off. It is exact within one power cycle ("session");
+ *   how long the device was without power it cannot know.
+ *
+ *   phyphox sends the wall-clock time with every event. The first one of a
+ *   session is stored in a segment header and dates all records of that
+ *   session, also those taken before. A readout uses it to put the sessions
+ *   at their real distance. A session that never saw a phone is placed right
+ *   before the session that follows it.
  *
  * Everything in this file that touches the flash runs on the datalog work
  * queue, one job at a time, so no locking is needed around the ring.
@@ -55,8 +66,10 @@ LOG_MODULE_REGISTER(datalog, CONFIG_PHYFOB_DATALOG_LOG_LEVEL);
 
 #define NOTIFY_TIMEOUT K_SECONDS(5)
 #define PACKET_MAX     244
-/* Records are read from flash in chunks of this many slots. */
+/* Slots are read from flash in chunks of this many. */
 #define CHUNK_SLOTS    16
+
+#define TICKS_PER_S CONFIG_SYS_CLOCK_TICKS_PER_SEC
 
 /* Settings as stored with the settings subsystem. */
 struct cfg_blob {
@@ -72,13 +85,29 @@ static struct {
 	uint32_t sectors;
 	/* sector being written, -1 while the log is empty */
 	int32_t cur_sector;
-	/* next free slot in cur_sector (slot 0 is the header) */
+	/* next free slot in cur_sector */
 	uint16_t next_slot;
 	/* sequence number of cur_sector */
 	uint32_t seq;
 	/* logger clock at boot [s] */
 	uint32_t time_base;
+	/* number of this power cycle */
+	uint16_t session;
+	/* a header of this session is in the ring */
+	bool session_logged;
+	/* the records that follow belong to the header in "seg" */
+	bool seg_open;
+	/* the header written last */
+	struct datalog_segment seg;
+	/* slots used behind it */
+	uint32_t seg_count;
 } ring = {.cur_sector = -1};
+
+/* Wall-clock time of this session: Unix time = logger clock + offset. */
+static struct {
+	bool valid;
+	uint32_t offset;
+} utc;
 
 static struct cfg_blob cfg;
 static bool cfg_loaded;
@@ -91,6 +120,10 @@ static atomic_t connected;
 static atomic_t measuring;
 static atomic_t dump_queued;
 
+/* The time a client sent, waiting for sync_work. */
+static struct k_spinlock sync_lock;
+static struct time_sync_msg sync_pending;
+
 K_THREAD_STACK_DEFINE(datalog_stack, CONFIG_PHYFOB_DATALOG_STACK_SIZE);
 static struct k_work_q datalog_wq;
 
@@ -98,17 +131,22 @@ K_MSGQ_DEFINE(cmd_q, sizeof(struct datalog_cmd_msg), 4, 1);
 
 static void init_work_handler(struct k_work *work);
 static void cmd_work_handler(struct k_work *work);
+static void sync_work_handler(struct k_work *work);
 static void tick_work_handler(struct k_work *work);
 
 static K_WORK_DEFINE(init_work, init_work_handler);
 static K_WORK_DEFINE(cmd_work, cmd_work_handler);
+static K_WORK_DEFINE(sync_work, sync_work_handler);
 static K_WORK_DELAYABLE_DEFINE(tick_work, tick_work_handler);
+
+/* Uptime ticks at which the next record is due. */
+static int64_t tick_due;
 
 /* --- logger clock -------------------------------------------------------- */
 
 static uint32_t logger_time_at(int64_t uptime_ticks)
 {
-	return ring.time_base + (uint32_t)(uptime_ticks / CONFIG_SYS_CLOCK_TICKS_PER_SEC);
+	return ring.time_base + (uint32_t)(uptime_ticks / TICKS_PER_S);
 }
 
 static uint32_t logger_now(void)
@@ -116,60 +154,99 @@ static uint32_t logger_now(void)
 	return logger_time_at(k_uptime_ticks());
 }
 
-/* --- ring buffer --------------------------------------------------------- */
+/* --- ring buffer: writing ------------------------------------------------ */
 
 static off_t slot_offset(uint32_t sector, uint32_t slot)
 {
 	return (off_t)sector * DATALOG_SECTOR_SIZE + (off_t)slot * DATALOG_SLOT_SIZE;
 }
 
-/* Sequence number of a sector, or -ENOENT if it holds no valid header. */
-static int sector_seq(uint32_t sector, uint32_t *seq)
+/*
+ * Write a segment header for records that start at clock_s.
+ *
+ * It goes into the sector in use if that has room for it and at least one
+ * record, otherwise the next sector of the ring is started (seq_step = 1).
+ * A larger seq_step always starts a new sector, see ring_clear().
+ */
+static int segment_begin(uint32_t clock_s, uint16_t interval_s, uint8_t mask, uint32_t seq_step)
 {
-	uint8_t header[DATALOG_SLOT_SIZE];
-
-	if (flash_area_read(ring.fa, slot_offset(sector, 0), header, sizeof(header)) != 0) {
-		return -ENOENT;
-	}
-	return datalog_header_decode(header, seq);
-}
-
-/* Start the next sector of the ring with the given sequence number. */
-static int ring_advance(uint32_t seq)
-{
-	uint32_t sector = (uint32_t)(ring.cur_sector + 1) % ring.sectors;
-	uint8_t header[DATALOG_SLOT_SIZE];
+	bool advance = seq_step > 1 || ring.cur_sector < 0 ||
+		       ring.next_slot + DATALOG_SEGMENT_SLOTS >= DATALOG_SLOTS_PER_SECTOR;
+	uint32_t sector = advance ? (uint32_t)(ring.cur_sector + 1) % ring.sectors
+				  : (uint32_t)ring.cur_sector;
+	uint16_t slot = advance ? 0 : ring.next_slot;
+	struct datalog_segment seg = {
+		.seq = advance ? ring.seq + seq_step : ring.seq,
+		.session = ring.session,
+		.interval_s = interval_s,
+		.mask = mask,
+		.utc_valid = utc.valid,
+		.clock_s = clock_s,
+		.utc_s = utc.valid ? clock_s + utc.offset : 0,
+	};
+	uint8_t raw[DATALOG_SEGMENT_SIZE];
 	int err;
 
-	err = flash_area_erase(ring.fa, slot_offset(sector, 0), DATALOG_SECTOR_SIZE);
-	if (err != 0) {
-		return err;
+	ring.seg_open = false;
+
+	if (advance) {
+		err = flash_area_erase(ring.fa, slot_offset(sector, 0), DATALOG_SECTOR_SIZE);
+		if (err != 0) {
+			return err;
+		}
 	}
-	datalog_header_encode(header, seq);
-	err = flash_area_write(ring.fa, slot_offset(sector, 0), header, sizeof(header));
-	if (err != 0) {
-		return err;
+	datalog_segment_encode(raw, &seg);
+	err = flash_area_write(ring.fa, slot_offset(sector, slot), raw, sizeof(raw));
+	if (advance) {
+		if (err != 0) {
+			/* The sector stays erased and is tried again next time. */
+			return err;
+		}
+		ring.cur_sector = sector;
+		ring.seq = seg.seq;
+		ring.next_slot = DATALOG_SEGMENT_SLOTS;
+	} else {
+		/* Count the slots as used even if the write failed: a slot
+		 * may only be written once between two erases. */
+		ring.next_slot += DATALOG_SEGMENT_SLOTS;
+		if (err != 0) {
+			return err;
+		}
 	}
 
-	ring.cur_sector = sector;
-	ring.seq = seq;
-	ring.next_slot = 1;
+	ring.seg = seg;
+	ring.seg_count = 0;
+	ring.seg_open = true;
+	ring.session_logged = true;
 	return 0;
 }
 
-static int ring_append(const uint8_t *record)
+/*
+ * Append one record taken at clock_s. A segment header is put in front of
+ * it unless the record is the next one on the raster of the open segment.
+ */
+static int log_append(uint32_t clock_s, uint16_t interval_s, uint8_t mask,
+		      const struct phyfob_sample *sample, uint8_t *stored_mask)
 {
+	uint8_t record[DATALOG_SLOT_SIZE];
 	int err = 0;
 
-	if (ring.cur_sector < 0 || ring.next_slot >= DATALOG_SLOTS_PER_SECTOR) {
-		err = ring_advance(ring.seq + 1);
+	*stored_mask = datalog_record_encode(record, mask, sample);
+
+	if (!ring.seg_open || ring.next_slot >= DATALOG_SLOTS_PER_SECTOR ||
+	    ring.seg.interval_s != interval_s || ring.seg.mask != mask ||
+	    ring.seg.utc_valid != utc.valid ||
+	    clock_s != ring.seg.clock_s + ring.seg_count * interval_s) {
+		err = segment_begin(clock_s, interval_s, mask, 1);
 	}
 	if (err == 0) {
 		err = flash_area_write(ring.fa, slot_offset(ring.cur_sector, ring.next_slot),
-				       record, DATALOG_SLOT_SIZE);
-		/* Count the slot as used even if the write failed: a slot
-		 * may only be written once between two erases. */
+				       record, sizeof(record));
+		/* Used even if the write failed, see segment_begin(). A reader
+		 * finds a damaged slot there and counts it as a record without
+		 * values, so the times of the records behind it stay right. */
 		ring.next_slot++;
+		ring.seg_count++;
 	}
 	if (err != 0) {
 		LOG_ERR("write failed (%d)", err);
@@ -180,84 +257,152 @@ static int ring_append(const uint8_t *record)
 /*
  * Forget all records. Nothing but one sector is erased: the sequence number
  * jumps so far ahead that no older sector can be taken for part of the ring
- * any more (see ring_for_each()).
+ * any more (see ring_sector()).
  */
 static int ring_clear(void)
 {
 	if (ring.cur_sector < 0) {
 		return 0;
 	}
-	return ring_advance(ring.seq + ring.sectors + 1);
+	return segment_begin(logger_now(), cfg.interval_s, cfg.mask, ring.sectors + 1);
+}
+
+/* --- ring buffer: reading ------------------------------------------------ */
+
+/* Reads the slots of one sector in order. */
+struct cursor {
+	uint32_t sector;
+	/* next slot to look at */
+	uint16_t slot;
+	/* slots of the sector that may hold data */
+	uint16_t end;
+	/* what buf holds */
+	uint16_t buf_slot;
+	uint16_t buf_n;
+	uint8_t buf[CHUNK_SLOTS * DATALOG_SLOT_SIZE];
+};
+
+enum item {
+	/* no more data in this sector */
+	ITEM_END,
+	ITEM_SEGMENT,
+	ITEM_RECORD,
+	/* a damaged slot where a record was to be */
+	ITEM_GAP,
+	/* a damaged segment header */
+	ITEM_BROKEN,
+};
+
+/* Used on the datalog work queue only: one for walking the ring, one for
+ * looking ahead while doing so. */
+static struct cursor cur_main;
+static struct cursor cur_ahead;
+
+static void cursor_open(struct cursor *c, uint32_t sector, uint16_t slot, uint16_t end)
+{
+	c->sector = sector;
+	c->slot = slot;
+	c->end = end;
+	c->buf_slot = 0;
+	c->buf_n = 0;
+}
+
+/* The next "count" slots, or NULL if the sector has no more. */
+static const uint8_t *cursor_peek(struct cursor *c, uint16_t count)
+{
+	if (c->slot + count > c->end) {
+		return NULL;
+	}
+	if (c->slot < c->buf_slot || c->slot + count > c->buf_slot + c->buf_n) {
+		uint16_t n = MIN(CHUNK_SLOTS, c->end - c->slot);
+
+		c->buf_n = 0;
+		if (flash_area_read(ring.fa, slot_offset(c->sector, c->slot), c->buf,
+				    n * DATALOG_SLOT_SIZE) != 0) {
+			return NULL;
+		}
+		c->buf_slot = c->slot;
+		c->buf_n = n;
+	}
+	return &c->buf[(c->slot - c->buf_slot) * DATALOG_SLOT_SIZE];
+}
+
+/* Read what the cursor points at and step over it. */
+static enum item cursor_next(struct cursor *c, struct datalog_segment *seg,
+			     struct phyfob_sample *sample)
+{
+	const uint8_t *p = cursor_peek(c, 1);
+
+	if (p == NULL) {
+		return ITEM_END;
+	}
+	if (datalog_slot_is_segment(p)) {
+		p = cursor_peek(c, DATALOG_SEGMENT_SLOTS);
+		if (p != NULL && datalog_segment_decode(p, seg) == 0) {
+			c->slot += DATALOG_SEGMENT_SLOTS;
+			return ITEM_SEGMENT;
+		}
+		/* Power was lost while the header was written. All its slots
+		 * count as used; the writer puts a new header behind them. */
+		c->slot = MIN(c->slot + DATALOG_SEGMENT_SLOTS, c->end);
+		return ITEM_BROKEN;
+	}
+	switch (datalog_record_decode(p, sample)) {
+	case 0:
+		c->slot++;
+		return ITEM_RECORD;
+	case -ENOENT:
+		/* Slots are filled in order, so the first empty one ends the data. */
+		return ITEM_END;
+	default:
+		c->slot++;
+		return ITEM_GAP;
+	}
 }
 
 /*
- * Call fn for every record, oldest first. fn returns false to stop.
+ * The sector i steps after the one in use (1 = oldest candidate,
+ * ring.sectors = the one in use itself).
  *
- * The sector i steps after the current one is the oldest candidate; it
- * belongs to the ring only if its sequence number is exactly what a ring
+ * It belongs to the ring only if its sequence number is exactly what a ring
  * written without gaps has at that place.
  */
-typedef bool (*record_fn)(uint32_t time_s, uint8_t mask, const struct phyfob_sample *sample,
-			  void *ctx);
-
-static void ring_for_each(record_fn fn, void *ctx)
+static bool ring_sector(uint32_t i, uint32_t *sector, uint16_t *end, struct datalog_segment *first)
 {
-	static uint8_t chunk[CHUNK_SLOTS * DATALOG_SLOT_SIZE];
+	uint8_t raw[DATALOG_SEGMENT_SIZE];
+	struct datalog_segment seg;
 
-	if (ring.cur_sector < 0) {
-		return;
+	*sector = ((uint32_t)ring.cur_sector + i) % ring.sectors;
+	*end = (i == ring.sectors) ? ring.next_slot : DATALOG_SLOTS_PER_SECTOR;
+
+	if (flash_area_read(ring.fa, slot_offset(*sector, 0), raw, sizeof(raw)) != 0 ||
+	    datalog_segment_decode(raw, &seg) != 0 || seg.seq != ring.seq - (ring.sectors - i)) {
+		return false;
 	}
-
-	for (uint32_t i = 1; i <= ring.sectors; i++) {
-		uint32_t sector = ((uint32_t)ring.cur_sector + i) % ring.sectors;
-		uint32_t slots = (i == ring.sectors) ? ring.next_slot : DATALOG_SLOTS_PER_SECTOR;
-		uint32_t seq;
-
-		if (sector_seq(sector, &seq) != 0 || seq != ring.seq - (ring.sectors - i)) {
-			continue;
-		}
-
-		for (uint32_t slot = 1; slot < slots; slot += CHUNK_SLOTS) {
-			uint32_t n = MIN(CHUNK_SLOTS, slots - slot);
-
-			if (flash_area_read(ring.fa, slot_offset(sector, slot), chunk,
-					    n * DATALOG_SLOT_SIZE) != 0) {
-				break;
-			}
-			for (uint32_t k = 0; k < n; k++) {
-				struct phyfob_sample sample;
-				uint32_t time_s;
-				uint8_t mask;
-
-				/* empty and damaged slots are skipped */
-				if (datalog_record_decode(&chunk[k * DATALOG_SLOT_SIZE], &time_s,
-							  &mask, &sample) != 0) {
-					continue;
-				}
-				if (!fn(time_s, mask, &sample, ctx)) {
-					return;
-				}
-			}
-		}
+	if (first != NULL) {
+		*first = seg;
 	}
+	return true;
 }
 
 /* Find where writing stopped before the reset. */
 static void ring_scan(void)
 {
-	uint8_t slot_data[DATALOG_SLOT_SIZE];
-	uint32_t last_time = 0;
-	bool have_time = false;
+	struct datalog_segment seg = {0};
+	struct phyfob_sample sample;
+	uint8_t raw[DATALOG_SEGMENT_SIZE];
+	uint32_t count = 0;
+	enum item item;
 
 	ring.cur_sector = -1;
 	ring.seq = 0;
 
 	for (uint32_t sector = 0; sector < ring.sectors; sector++) {
-		uint32_t seq;
-
-		if (sector_seq(sector, &seq) == 0 && (ring.cur_sector < 0 || seq > ring.seq)) {
+		if (flash_area_read(ring.fa, slot_offset(sector, 0), raw, sizeof(raw)) == 0 &&
+		    datalog_segment_decode(raw, &seg) == 0 &&
+		    (ring.cur_sector < 0 || seg.seq > ring.seq)) {
 			ring.cur_sector = sector;
-			ring.seq = seq;
+			ring.seq = seg.seq;
 		}
 	}
 	if (ring.cur_sector < 0) {
@@ -265,47 +410,18 @@ static void ring_scan(void)
 		return;
 	}
 
-	/* Slots are filled in order, so the first empty one ends the data. */
-	for (ring.next_slot = 1; ring.next_slot < DATALOG_SLOTS_PER_SECTOR; ring.next_slot++) {
-		struct phyfob_sample sample;
-		uint32_t time_s;
-		uint8_t mask;
-		int ret;
-
-		if (flash_area_read(ring.fa, slot_offset(ring.cur_sector, ring.next_slot),
-				    slot_data, sizeof(slot_data)) != 0) {
-			break;
-		}
-		ret = datalog_record_decode(slot_data, &time_s, &mask, &sample);
-		if (ret == -ENOENT) {
-			break;
-		}
-		if (ret == 0) {
-			last_time = time_s;
-			have_time = true;
-		}
+	/* The header written last and the number of slots used behind it say
+	 * how far the logger clock had come. */
+	cursor_open(&cur_main, ring.cur_sector, 0, DATALOG_SLOTS_PER_SECTOR);
+	while ((item = cursor_next(&cur_main, &seg, &sample)) != ITEM_END) {
+		count = (item == ITEM_SEGMENT) ? 0 : count + 1;
 	}
 
-	/* The current sector may hold only its header. The newest record is
-	 * then the last one of the sector before. */
-	if (!have_time && ring.sectors > 1) {
-		uint32_t prev = ((uint32_t)ring.cur_sector + ring.sectors - 1) % ring.sectors;
-		uint32_t seq;
-
-		if (sector_seq(prev, &seq) == 0 && seq == ring.seq - 1 &&
-		    flash_area_read(ring.fa, slot_offset(prev, DATALOG_SLOTS_PER_SECTOR - 1),
-				    slot_data, sizeof(slot_data)) == 0) {
-			struct phyfob_sample sample;
-			uint8_t mask;
-
-			have_time = datalog_record_decode(slot_data, &last_time, &mask,
-							  &sample) == 0;
-		}
-	}
-
-	ring.time_base = have_time ? last_time + 1 : 0;
-	LOG_INF("resuming in sector %d slot %u, seq %u, clock %u s", ring.cur_sector,
-		ring.next_slot, ring.seq, ring.time_base);
+	ring.next_slot = cur_main.slot;
+	ring.time_base = seg.clock_s + count * seg.interval_s;
+	ring.session = seg.session + 1;
+	LOG_INF("resuming in sector %d slot %u, seq %u, session %u, clock %u s", ring.cur_sector,
+		ring.next_slot, ring.seq, ring.session, ring.time_base);
 }
 
 /* --- settings ------------------------------------------------------------ */
@@ -364,6 +480,7 @@ SETTINGS_STATIC_HANDLER_DEFINE(datalog, "datalog", NULL, cfg_setting_set, NULL, 
 #define V1_CFG_ADDRESS 0xFF000
 #define V1_CFG_MAGIC   0x4746434dUL /* "MCFG" */
 #define V1_CFG_VERSION 1
+#define V1_CFG_SIZE    16
 
 static bool cfg_import_v1(void)
 {
@@ -374,8 +491,8 @@ static bool cfg_import_v1(void)
 		return false;
 	}
 
-	for (uint32_t i = 0; i < DATALOG_SLOTS_PER_SECTOR; i++) {
-		uint8_t rec[16];
+	for (uint32_t i = 0; i < DATALOG_SECTOR_SIZE / V1_CFG_SIZE; i++) {
+		uint8_t rec[V1_CFG_SIZE];
 
 		if (flash_area_read(ring.fa, base + i * sizeof(rec), rec, sizeof(rec)) != 0) {
 			break;
@@ -397,10 +514,13 @@ static bool cfg_import_v1(void)
 
 /* --- periodic logging ---------------------------------------------------- */
 
-static void tick_schedule(void)
+/* (Re)start the raster of the records: the first one is due one interval
+ * from now. */
+static void tick_start(void)
 {
 	if (cfg.running && cfg.mask != 0 && cfg.interval_s != 0) {
-		k_work_reschedule_for_queue(&datalog_wq, &tick_work, K_SECONDS(cfg.interval_s));
+		tick_due = k_uptime_ticks() + (int64_t)cfg.interval_s * TICKS_PER_S;
+		k_work_reschedule_for_queue(&datalog_wq, &tick_work, K_TIMEOUT_ABS_TICKS(tick_due));
 	} else {
 		(void)k_work_cancel_delayable(&tick_work);
 	}
@@ -408,11 +528,27 @@ static void tick_schedule(void)
 
 static void tick_work_handler(struct k_work *work)
 {
-	uint8_t record[DATALOG_SLOT_SIZE];
+	int64_t step = (int64_t)cfg.interval_s * TICKS_PER_S;
+	int64_t now = k_uptime_ticks();
+	int64_t due = tick_due;
 	struct phyfob_sample sample;
+	uint8_t stored_mask;
 
 	ARG_UNUSED(work);
-	tick_schedule();
+
+	if (!cfg.running || cfg.mask == 0 || step == 0) {
+		return;
+	}
+
+	/* The records lie on a fixed raster, not "one interval after the last
+	 * one was done": their times are calculated from their position. If
+	 * this run comes late by whole intervals, those points are left out
+	 * and log_append() starts a new segment. */
+	if (now > due) {
+		due += (now - due) / step * step;
+	}
+	tick_due = due + step;
+	k_work_reschedule_for_queue(&datalog_wq, &tick_work, K_TIMEOUT_ABS_TICKS(tick_due));
 
 	/* While a phone is connected the sensors belong to the live
 	 * measurement; logging pauses. */
@@ -423,15 +559,14 @@ static void tick_work_handler(struct k_work *work)
 		return;
 	}
 
-	datalog_record_encode(record, logger_now(), cfg.mask, &sample);
-	(void)ring_append(record);
+	(void)log_append(logger_time_at(due), cfg.interval_s, cfg.mask, &sample, &stored_mask);
 
-	/* record[14]: only the values that were really measured. If every
-	 * sensor failed there is nothing to broadcast - and a message with
-	 * mask 0 would mean "stop broadcasting". */
-	if (cfg.bthome && record[14] != 0) {
+	/* Only the values that were really measured. If every sensor failed
+	 * there is nothing to broadcast - and a message with mask 0 would
+	 * mean "stop broadcasting". */
+	if (cfg.bthome && stored_mask != 0) {
 		struct bthome_msg msg = {
-			.mask = record[14],
+			.mask = stored_mask,
 			.co2_ppm = sample.co2_ppm,
 			.temperature_c = sample.temperature_c,
 			.humidity_rh = sample.humidity_rh,
@@ -442,6 +577,36 @@ static void tick_work_handler(struct k_work *work)
 	}
 }
 
+/* --- wall-clock time ----------------------------------------------------- */
+
+static void sync_work_handler(struct k_work *work)
+{
+	k_spinlock_key_t key = k_spin_lock(&sync_lock);
+	struct time_sync_msg msg = sync_pending;
+
+	k_spin_unlock(&sync_lock, key);
+	ARG_UNUSED(work);
+
+	/* Only the first time of a session is used. The uptime runs through,
+	 * so it dates everything the session logs, before and after. */
+	if (utc.valid || ring.fa == NULL) {
+		return;
+	}
+	utc.offset = (uint32_t)(msg.utc_ms / 1000) - logger_time_at(msg.uptime_ticks);
+	utc.valid = true;
+	LOG_INF("wall-clock time known: logger clock + %u s", utc.offset);
+
+	/* Store it right away, not with the next record: there may be none
+	 * before the next reset. */
+	if (ring.session_logged) {
+		uint32_t next = ring.seg_open
+					? ring.seg.clock_s + ring.seg_count * ring.seg.interval_s
+					: logger_now();
+
+		(void)segment_begin(next, ring.seg.interval_s, ring.seg.mask, 1);
+	}
+}
+
 /* --- readout ------------------------------------------------------------- */
 
 struct dump_ctx {
@@ -449,11 +614,107 @@ struct dump_ctx {
 	uint16_t fill;
 	uint16_t packet_max;
 	uint8_t layout_mask;
-	uint32_t cutoff;
-	uint32_t t0;
+	/* Times are seconds on the logger clock of this session. */
+	int64_t cutoff;
+	int64_t t0;
 	uint32_t sent;
 	bool failed;
 };
+
+/*
+ * What a look ahead found: every segment in front of position (i, slot)
+ * that does not know the wall-clock time itself is shifted by "shift".
+ */
+static struct {
+	bool valid;
+	uint32_t i;
+	uint16_t slot;
+	int32_t shift;
+} ahead;
+
+/* Seconds by which the records of a dated segment of an earlier session
+ * have to be moved on the logger clock to lie at their real distance. */
+static int32_t utc_shift(const struct datalog_segment *seg)
+{
+	return (int32_t)((seg->utc_s - seg->clock_s) - utc.offset);
+}
+
+/*
+ * Find the next header that knows the wall-clock time, starting behind a
+ * header of the given session at slot "slot" of ring sector i.
+ *
+ * A session without that knowledge is placed right before the session after
+ * it, so it gets the shift of the next dated session; with none up to the
+ * records of the running session it stays where the logger clock puts it.
+ */
+static void look_ahead(uint32_t i, uint16_t slot, uint16_t session)
+{
+	struct datalog_segment seg;
+	struct phyfob_sample sample;
+	uint32_t sector;
+	uint16_t end;
+	enum item item;
+
+	ahead.valid = true;
+	ahead.i = UINT32_MAX;
+	ahead.slot = 0;
+	ahead.shift = 0;
+
+	while (i <= ring.sectors) {
+		/* If the session goes on in the next sector, the rest of this
+		 * one need not be read: had the time become known here, the
+		 * header of the next sector would say so. */
+		if (i < ring.sectors && ring_sector(i + 1, &sector, &end, &seg) &&
+		    seg.session == session) {
+			if (seg.utc_valid) {
+				ahead.i = i + 1;
+				ahead.shift = utc_shift(&seg);
+				return;
+			}
+			i++;
+			slot = DATALOG_SEGMENT_SLOTS;
+			continue;
+		}
+
+		if (ring_sector(i, &sector, &end, NULL)) {
+			cursor_open(&cur_ahead, sector, slot, end);
+			while ((item = cursor_next(&cur_ahead, &seg, &sample)) != ITEM_END) {
+				if (item != ITEM_SEGMENT) {
+					continue;
+				}
+				if (seg.session == ring.session) {
+					return;
+				}
+				if (seg.utc_valid) {
+					ahead.i = i;
+					ahead.slot = cur_ahead.slot - DATALOG_SEGMENT_SLOTS;
+					ahead.shift = utc_shift(&seg);
+					return;
+				}
+				session = seg.session;
+			}
+		}
+		i++;
+		slot = 0;
+	}
+}
+
+/* Shift for the records behind the header at slot "slot" of ring sector i. */
+static int32_t segment_shift(uint32_t i, uint16_t slot, const struct datalog_segment *seg)
+{
+	/* Records of this session are exact on the uptime. And without the
+	 * wall-clock time of now, that of earlier sessions is of no use. */
+	if (!utc.valid || seg->session == ring.session) {
+		return 0;
+	}
+	if (seg->utc_valid) {
+		return utc_shift(seg);
+	}
+	if (!ahead.valid || i > ahead.i || (i == ahead.i && slot >= ahead.slot)) {
+		look_ahead(i, slot + DATALOG_SEGMENT_SLOTS, seg->session);
+	}
+	return ahead.shift;
+}
 
 static bool dump_flush(struct dump_ctx *ctx)
 {
@@ -469,13 +730,9 @@ static bool dump_flush(struct dump_ctx *ctx)
 	return !ctx->failed;
 }
 
-static bool dump_record(uint32_t time_s, uint8_t mask, const struct phyfob_sample *sample,
-			void *arg)
+/* Send one record; false ends the readout. */
+static bool dump_record(struct dump_ctx *ctx, int64_t time_s, const struct phyfob_sample *sample)
 {
-	struct dump_ctx *ctx = arg;
-
-	ARG_UNUSED(mask);
-
 	if (time_s < ctx->cutoff) {
 		return true;
 	}
@@ -485,7 +742,8 @@ static bool dump_record(uint32_t time_s, uint8_t mask, const struct phyfob_sampl
 	}
 	/* Seconds relative to the start of the experiment; negative for
 	 * everything logged before it. */
-	ctx->fill += datalog_record_export(&ctx->packet[ctx->fill], (int32_t)(time_s - ctx->t0),
+	ctx->fill += datalog_record_export(&ctx->packet[ctx->fill],
+					   (int32_t)CLAMP(time_s - ctx->t0, INT32_MIN, INT32_MAX),
 					   ctx->layout_mask, sample);
 	ctx->sent++;
 	/* The link dropping or the measurement being stopped ends the readout. */
@@ -495,15 +753,15 @@ static bool dump_record(uint32_t time_s, uint8_t mask, const struct phyfob_sampl
 static void dump(uint16_t max_age_min)
 {
 	static struct dump_ctx ctx;
-	uint32_t now = logger_now();
-	uint32_t max_age_s = (uint32_t)max_age_min * 60;
+	int64_t now = logger_now();
 	int64_t started = k_uptime_get();
+	bool go_on = true;
 
 	/* A readout needs a running measurement: its start is time zero of
 	 * the time stamps. (v1 did not check this. phyphox only writes while
 	 * a measurement runs, so the app never notices the difference; a
 	 * script has to send the run control start first.) */
-	if (!atomic_get(&measuring) || cfg.mask == 0 || ring.fa == NULL) {
+	if (!atomic_get(&measuring) || cfg.mask == 0 || ring.fa == NULL || ring.cur_sector < 0) {
 		return;
 	}
 
@@ -511,14 +769,56 @@ static void dump(uint16_t max_age_min)
 		.packet_max = MIN(PACKET_MAX, ble_gatt_max_payload()),
 		.layout_mask = cfg.mask,
 		/* 0 minutes means "everything" */
-		.cutoff = (max_age_min != 0 && now > max_age_s) ? now - max_age_s : 0,
+		.cutoff = (max_age_min != 0) ? now - (int64_t)max_age_min * 60 : INT64_MIN,
 		.t0 = logger_time_at(app_time_get_t0()),
 	};
 	if (ctx.packet_max < DATALOG_EXPORT_MAX_SIZE) {
 		return;
 	}
+	ahead.valid = false;
 
-	ring_for_each(dump_record, &ctx);
+	/* oldest sector first */
+	for (uint32_t i = 1; i <= ring.sectors && go_on; i++) {
+		struct datalog_segment seg = {0};
+		struct phyfob_sample sample;
+		bool seg_ok = false;
+		uint32_t pos = 0;
+		int32_t shift = 0;
+		uint32_t sector;
+		uint16_t end;
+		enum item item;
+
+		if (!ring_sector(i, &sector, &end, NULL)) {
+			continue;
+		}
+		cursor_open(&cur_main, sector, 0, end);
+
+		while (go_on && (item = cursor_next(&cur_main, &seg, &sample)) != ITEM_END) {
+			switch (item) {
+			case ITEM_SEGMENT:
+				shift = segment_shift(i, cur_main.slot - DATALOG_SEGMENT_SLOTS, &seg);
+				seg_ok = true;
+				pos = 0;
+				break;
+			case ITEM_BROKEN:
+				seg_ok = false;
+				break;
+			case ITEM_RECORD:
+				if (seg_ok) {
+					go_on = dump_record(&ctx,
+							    (int64_t)seg.clock_s +
+								    (int64_t)pos * seg.interval_s + shift,
+							    &sample);
+				}
+				pos++;
+				break;
+			default:
+				/* a damaged slot still stands for one interval */
+				pos++;
+				break;
+			}
+		}
+	}
 	(void)dump_flush(&ctx);
 	LOG_INF("readout %s: %u records in %d ms", ctx.failed ? "aborted" : "done", ctx.sent,
 		(int)(k_uptime_get() - started));
@@ -531,22 +831,32 @@ static void test_fill(uint16_t n)
 {
 	uint32_t now = logger_now();
 	uint32_t step = cfg.interval_s ? cfg.interval_s : 1;
+	uint32_t span = (n > 0) ? (n - 1) * step : 0;
+	uint32_t first;
+
+	/* A logger clock that has not run that long yet is put forward. */
+	if (now < span) {
+		ring.time_base += span - now;
+		utc.offset -= span - now;
+		now = span;
+	}
+	first = now - span;
 
 	for (uint32_t i = 0; i < n; i++) {
-		uint8_t record[DATALOG_SLOT_SIZE];
-		uint32_t back = (n - 1 - i) * step;
 		struct phyfob_sample sample = {
 			.co2_ppm = 400.0f + (float)(i % 600),
 			.temperature_c = 20.0f + (float)(i % 50) / 10.0f,
 			.humidity_rh = 40.0f + (float)(i % 30),
 			.pressure_hpa = 1000.0f + (float)(i % 20) / 10.0f,
 		};
+		uint8_t stored_mask;
 
-		datalog_record_encode(record, now > back ? now - back : 0, LOG_SENSOR_ALL, &sample);
-		if (ring_append(record) != 0) {
+		if (log_append(first + i * step, step, LOG_SENSOR_ALL, &sample, &stored_mask) != 0) {
 			break;
 		}
 	}
+	/* Whatever is logged next is not part of the made-up series. */
+	ring.seg_open = false;
 }
 #endif
 
@@ -584,17 +894,17 @@ static void cmd_work_handler(struct k_work *work)
 		switch (cmd.cmd) {
 		case DATALOG_CMD_START:
 			/* Unlike v1 a new sensor selection does not erase the
-			 * log: every record says which values it holds. */
+			 * log: every segment says which values it holds. */
 			cfg.mask = cmd.mask;
 			cfg.interval_s = cmd.param ? cmd.param : DEFAULT_INTERVAL_S;
 			cfg.running = 1;
 			cfg_save();
-			tick_schedule();
+			tick_start();
 			break;
 		case DATALOG_CMD_STOP:
 			cfg.running = 0;
 			cfg_save();
-			tick_schedule();
+			tick_start();
 			break;
 		case DATALOG_CMD_DUMP:
 			dump(cmd.param);
@@ -658,13 +968,25 @@ static void run_ctrl_cb(const struct zbus_channel *chan)
 	atomic_set(&measuring, msg->running);
 }
 
+static void time_sync_cb(const struct zbus_channel *chan)
+{
+	const struct time_sync_msg *msg = zbus_chan_const_msg(chan);
+	k_spinlock_key_t key = k_spin_lock(&sync_lock);
+
+	sync_pending = *msg;
+	k_spin_unlock(&sync_lock, key);
+	k_work_submit_to_queue(&datalog_wq, &sync_work);
+}
+
 ZBUS_LISTENER_DEFINE(datalog_cmd_lis, datalog_cmd_cb);
 ZBUS_LISTENER_DEFINE(datalog_conn_lis, conn_state_cb);
 ZBUS_LISTENER_DEFINE(datalog_run_lis, run_ctrl_cb);
+ZBUS_LISTENER_DEFINE(datalog_sync_lis, time_sync_cb);
 
 ZBUS_CHAN_ADD_OBS(datalog_cmd_chan, datalog_cmd_lis, 0);
 ZBUS_CHAN_ADD_OBS(conn_state_chan, datalog_conn_lis, 0);
 ZBUS_CHAN_ADD_OBS(run_ctrl_chan, datalog_run_lis, 0);
+ZBUS_CHAN_ADD_OBS(time_sync_chan, datalog_sync_lis, 0);
 
 /* --- start-up ------------------------------------------------------------ */
 
@@ -696,7 +1018,7 @@ static void init_work_handler(struct k_work *work)
 		cfg_save();
 	}
 	state_update();
-	tick_schedule();
+	tick_start();
 }
 
 static int datalog_init(void)

@@ -1,8 +1,9 @@
 /*
  * Device name: "phyphox:mini " followed by either
  *  - a custom suffix stored with the settings subsystem (key "ble/name"), or
- *  - letter and two-digit number from the UICR register 0x10001080, written
- *    once when the board is flashed for the first time (e.g. "A19").
+ *  - one or two letters and a two-digit number from the UICR register
+ *    0x10001080, written once when the board is flashed for the first time
+ *    (e.g. "A19" or "AB19").
  *
  * Firmware v1 kept a custom name in the UICR register 0x10001084. It is
  * still honoured as long as no name was stored by v2.
@@ -53,18 +54,24 @@ static bool uicr_custom_suffix(char *out)
 	return true;
 }
 
+/* UICR word: first << 24 | letter << 16 | number. "first" is the first of two
+ * letters ("AB19" = 0x41420013); 0x00 (all boards flashed before) or any
+ * other non-printable byte means a single letter ("A19" = 0x00410013). */
 static void serial_suffix(char *out, size_t size)
 {
 	uint32_t raw = NRF_UICR->CUSTOMER[0];
 	uint16_t number = raw & 0xffff;
 	char letter = (raw >> 16) & 0xff;
+	char first = (raw >> 24) & 0xff;
 
 	if (number == 0 || number == 0xffff || !isprint((unsigned char)letter)) {
 		/* never programmed */
-		number = 0;
-		letter = '#';
+		snprintf(out, size, "#00");
+	} else if (isprint((unsigned char)first) && first != ' ') {
+		snprintf(out, size, "%c%c%02u", first, letter, number % 100);
+	} else {
+		snprintf(out, size, "%c%02u", letter, number % 100);
 	}
-	snprintf(out, size, "%c%02u", letter, number % 100);
 }
 
 void ble_name_apply(void)

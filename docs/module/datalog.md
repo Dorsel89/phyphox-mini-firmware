@@ -1,7 +1,10 @@
 # Datalogger
 
-!!! warning "Nicht auf Hardware getestet"
-    Diese Seite beschreibt den Code. Die Firmware v2 ist auf keinem Gerät gelaufen.
+!!! warning "Nur das Datenformat 2 ist am Board getestet"
+    Getestet ist das Flash-Format 2 mit der Zeitrekonstruktion: auf **einem Board** (A50) mit einem **Debug-Build mit Testbefüllung**
+    (11. November 2026), Zahlen im Abschnitt [Messungen am Board](#messungen-am-board).
+    **Nicht getestet** sind unter anderem die Zeit der echten phyphox-App, Stromausfall beim Schreiben, mehr als drei Sitzungen und der Stromverbrauch
+    ([vollständige Liste](#nicht-getestet)). Alles andere auf dieser Seite beschreibt den Code.
 
 ## Aufgabe
 
@@ -25,16 +28,16 @@ Eine Work-Queue ist ein Zephyr-Thread, der eingereichte Arbeitsaufträge einen n
 | Datei | Inhalt |
 |-------|--------|
 | [app/src/datalog/datalog.h](../../app/src/datalog/datalog.h) | Schnittstelle: `struct datalog_state`, `datalog_get_state()`, `datalog_validate_cmd()` |
-| [app/src/datalog/datalog.c](../../app/src/datalog/datalog.c) | Ringspeicher, Logger-Uhr, periodisches Aufzeichnen, Befehle, Auslesen, Einstellungen |
-| [app/src/datalog/datalog_record.h](../../app/src/datalog/datalog_record.h), [datalog_record.c](../../app/src/datalog/datalog_record.c) | Format im Flash und zum Client, reine Funktionen ohne Hardwarezugriff |
+| [app/src/datalog/datalog.c](../../app/src/datalog/datalog.c) | Ringspeicher, Logger-Zeit und Echtzeit, periodisches Aufzeichnen, Befehle, Auslesen, Einstellungen |
+| [app/src/datalog/datalog_record.h](../../app/src/datalog/datalog_record.h), [datalog_record.c](../../app/src/datalog/datalog_record.c) | Format im Flash (Datensatz, Segment-Header) und zum Client, reine Funktionen ohne Hardwarezugriff |
 | [app/src/datalog/Kconfig](../../app/src/datalog/Kconfig) | Einstellungen des Moduls |
 | [app/src/datalog/CMakeLists.txt](../../app/src/datalog/CMakeLists.txt) | Baut `datalog.c` und `datalog_record.c` |
 | [app/overlays/datalog_test.conf](../../app/overlays/datalog_test.conf) | Schaltet den Testbefehl `0x7E` ein |
-| [app/src/events/events.h](../../app/src/events/events.h) | Befehle (`enum datalog_cmd`), Sensormaske (`LOG_SENSOR_*`), Kanäle `datalog_cmd_chan` und `bthome_chan` |
+| [app/src/events/events.h](../../app/src/events/events.h) | Befehle (`enum datalog_cmd`), Sensormaske (`LOG_SENSOR_*`), Kanäle `datalog_cmd_chan`, `bthome_chan` und `time_sync_chan` |
 
 Die Module des Geräts reden nicht direkt miteinander, sondern über „zbus“-Kanäle, das sind Nachrichtenkanäle von Zephyr.
-Der Logger hört auf drei Kanäle: `datalog_cmd_chan` (Befehle), `conn_state_chan` (Verbindung steht oder nicht) und
-`run_ctrl_chan` (eine Messung läuft oder nicht). Er veröffentlicht auf `bthome_chan`.
+Der Logger hört auf vier Kanäle: `datalog_cmd_chan` (Befehle), `conn_state_chan` (Verbindung steht oder nicht),
+`run_ctrl_chan` (eine Messung läuft oder nicht) und `time_sync_chan` (die Echtzeit, die phyphox mitschickt). Er veröffentlicht auf `bthome_chan`.
 
 ## Konfiguration
 
@@ -121,8 +124,8 @@ Der Befehl `0x7E` ist nur vorhanden, wenn `CONFIG_PHYFOB_DATALOG_TEST_FILL` gese
 (`-DEXTRA_CONF_FILE="overlays/debug.conf;overlays/datalog_test.conf"`). Laut Kconfig-Text gehört sie nie in einen Release-Build.
 
 Der Parameter ist die Anzahl `n` der Datensätze. Die Funktion `test_fill()` hängt `n` erfundene Datensätze mit allen vier Werten an das Log an,
-so als hätte der Logger `n` Intervalle lang bis jetzt gelaufen. Die Zeitstempel liegen im Abstand des eingestellten Intervalls
-(bei Intervall 0: 1 s) und enden bei der aktuellen Logger-Uhr. Die Werte hängen vom Zähler `i` ab: CO₂ `400 + (i mod 600)` ppm, Temperatur `20 + (i mod 50) / 10` °C,
+so als hätte der Logger `n` Intervalle lang bis jetzt gelaufen. Die Zeiten liegen im Abstand des eingestellten Intervalls
+(bei Intervall 0: 1 s) und enden bei der aktuellen Logger-Zeit. Was danach aufgezeichnet wird, gehört nicht mehr zu dieser künstlichen Reihe (es beginnt mit einem neuen Header). Die Werte hängen vom Zähler `i` ab: CO₂ `400 + (i mod 600)` ppm, Temperatur `20 + (i mod 50) / 10` °C,
 Luftfeuchtigkeit `40 + (i mod 30)` %RH, Druck `1000 + (i mod 20) / 10` hPa. Bestehende Datensätze werden nicht gelöscht. Beim ersten Schreibfehler hört die Funktion auf.
 Der Zweck ist, ein volles Auslesen auf dem Labortisch zu testen.
 
@@ -134,7 +137,7 @@ Ein Datensatz wird nie auf zwei Notifications geteilt.
 
 | Feld | Typ | Bedeutung |
 |------|-----|-----------|
-| `t` | int32, s | Sekunden relativ zum Start der Messung, negativ für Datensätze davor |
+| `t` | int32, s | Sekunden relativ zum Start der Messung, negativ für Datensätze davor (beim Auslesen aus den Segment-Headern zusammengesetzt, siehe [Auslesen](#auslesen)) |
 | `co2` | float32, ppm | nur wenn Maskenbit 0 gesetzt |
 | `temperature` | float32, °C | nur wenn Maskenbit 1 gesetzt |
 | `humidity` | float32, %RH | nur wenn Maskenbit 2 gesetzt |
@@ -145,36 +148,60 @@ Welche Maske gilt, bestimmt die **aktuelle Einstellung zum Zeitpunkt des Auslese
 Fehlt ein Wert in einem Datensatz (Sensor ausgefallen oder bei einer früheren Auswahl nicht gemessen), sendet das Gerät dafür `NAN` („keine Zahl“).
 Ein Wert, den ein Datensatz hat, der aber nicht in der aktuellen Maske steht, wird nicht gesendet.
 
-### Format im Flash (v2)
+### Format im Flash (Format 2)
 
-Aus [datalog_record.h](../../app/src/datalog/datalog_record.h): Die Partition ist ein Ring aus 4-KB-Sektoren (4096 Byte), jeder Sektor in 16-Byte-Slots.
-Slot 0 ist der Sektor-Header, die übrigen 255 Slots tragen je einen Datensatz. Ein gelöschter Slot (alles `0xFF`) ist leer. Alle Werte little endian.
+Aus [datalog_record.h](../../app/src/datalog/datalog_record.h): Die Partition ist ein Ring aus 4-KB-Sektoren (4096 Byte). Jeder Sektor ist in 409 Slots
+zu je 10 Byte geteilt, die letzten 6 Byte des Sektors bleiben ungenutzt. Ein Slot trägt entweder einen Datensatz oder ein Drittel eines Segment-Headers.
+Ein gelöschter Slot (alles `0xFF`) ist leer. Alle Werte little endian.
 
-| Sektor-Header | Offset | Typ |
-|---------------|--------|-----|
-| magic (`0x32474C50`, die Bytes lesen sich „PLG2“) | 0 | u32 |
-| seq (Sequenznummer, der zuletzt geschriebene Sektor hat die höchste) | 4 | u32 |
-| version (Wert 1) | 8 | u8 |
-| Füllbytes `0xFF` | 9 | 3 Byte |
-| crc32 (über die ersten 12 Byte) | 12 | u32 |
+Ein Datensatz trägt **keine Zeit**. Die Zeit steht im Segment-Header davor.
 
-| Datensatz | Offset | Typ | Einheit | Wert „nicht verfügbar“ |
-|-----------|--------|-----|---------|------------------------|
-| time | 0 | u32 | Sekunden der Logger-Uhr | – |
-| pressure | 4 | u32 | 0,1 Pa (1 hPa sind 1000 Einheiten), begrenzt auf 0 bis 2 000 000 | `0xFFFFFFFF` |
-| co2 | 8 | u16 | ppm, begrenzt auf 0 bis 65 534 | `0xFFFF` |
-| temp | 10 | i16 | 0,01 °C, begrenzt auf −32 768 bis 32 766 | `0x7FFF` |
-| humidity | 12 | u16 | 0,01 %RH, begrenzt auf 0 bis 65 534 | `0xFFFF` |
-| mask | 14 | u8 | welche Werte gültig sind | – |
-| crc8 | 15 | u8 | Prüfsumme (Polynom `0x07`, Startwert `0xFF`) über die Bytes 0 bis 14 | – |
+| Datensatz (1 Slot) | Offset | Typ | Einheit | Wert „nicht verfügbar“ |
+|--------------------|--------|-----|---------|------------------------|
+| pressure | 0 | u24 | 0,1 Pa (1 hPa sind 1000 Einheiten), begrenzt auf 0 bis 2 000 000 | `0xFFFFFF` |
+| co2 | 3 | u16 | ppm, begrenzt auf 0 bis 65 534 | `0xFFFF` |
+| temp | 5 | i16 | 0,01 °C, begrenzt auf −32 767 bis 32 767 | `0x8000` |
+| humidity | 7 | u16 | 0,01 %RH, begrenzt auf 0 bis 65 534 | `0xFFFF` |
+| crc8 | 9 | u8 | Prüfsumme (Polynom `0x07`, Startwert `0xFF`) über die Bytes 0 bis 8 | – |
 
-Ein Wert `NAN` (zum Beispiel von einem Sensor, der nicht antwortet) wird als „nicht verfügbar“ gespeichert und sein Bit in der Maske gelöscht.
-Ein gescheiterter Sensor-Lesevorgang wird also nie zu einem Wert. Der Startwert `0xFF` der Prüfsumme sorgt dafür, dass ein Slot aus lauter Nullen nicht als gültig durchgeht.
-`datalog_record_decode()` unterscheidet leere Slots (alles `0xFF`) von beschädigten (Prüfsumme falsch, zum Beispiel Stromausfall beim Schreiben).
-Beim Auslesen werden leere und beschädigte Slots ohne Meldung übersprungen.
+| Segment-Header (3 Slots, 30 Byte) | Offset | Typ | Bedeutung |
+|-----------------------------------|--------|-----|-----------|
+| marker | 0 | u24 | `0xFFFFFE` (steht dort, wo im Datensatz der Druck steht) |
+| version | 3 | u8 | 2 |
+| seq | 4 | u32 | Sequenznummer des Sektors, der zuletzt geschriebene Sektor hat die höchste |
+| session | 8 | u16 | zählt die Neustarts (Sitzung) |
+| interval | 10 | u16 | Sekunden zwischen zwei Datensätzen |
+| mask | 12 | u8 | Sensormaske, also welche Werte angefordert waren |
+| flags | 13 | u8 | Bit 0: `utc` ist gültig |
+| clock | 14 | u32 | Logger-Zeit des nächsten Datensatzes in Sekunden |
+| utc | 18 | u32 | Unix-Zeit (UTC) zu dieser Logger-Zeit in Sekunden, 0 wenn unbekannt |
+| Füllbytes `0xFF` | 22 | 4 Byte | – |
+| crc32 | 26 | u32 | Prüfsumme des Headers |
 
-Zum Client geht das Format von v1 (`datalog_record_export()`): int32-Zeit, dann je ein float32 für CO₂, Temperatur, Luftfeuchtigkeit, Druck [hPa] nach Maske,
-höchstens 20 Byte. Ein Datensatz im Flash braucht 16 Byte; v1 reservierte laut `src/datalog.c` einen Slot von 32 Byte je Datensatz.
+Ein „nicht verfügbarer“ Wert (zum Beispiel von einem Sensor, der nicht antwortet, oder ein Wert, der nicht in der Maske stand) wird mit dem Sonderwert gespeichert.
+Ein Datensatz sieht dadurch nie wie ein leerer Slot (alles `0xFF`) aus. Der Startwert `0xFF` der Prüfsumme sorgt dafür, dass ein Slot aus lauter Nullen nicht als gültig durchgeht.
+`datalog_record_decode()` unterscheidet leere Slots von beschädigten (Prüfsumme falsch, zum Beispiel Stromausfall beim Schreiben).
+Beim Auslesen zählt ein beschädigter Slot als ein Datensatz ohne Werte: Er wird nicht gesendet, die Zeiten der Datensätze dahinter stimmen aber weiter.
+Ein beschädigter Header lässt dagegen alle Datensätze bis zum nächsten Header aus (im Code so angelegt, nie provoziert).
+
+Frühere Formate: Firmware v1 benutzte Slots von 32 Byte (Zeit und je ein float32 pro Wert). Format 1 dieser Firmware benutzte Slots von 16 Byte mit Zeit und Maske in jedem Datensatz.
+Sektoren in einem früheren Format werden nicht erkannt: Beim ersten Start mit Format 2 ist das Log leer. Ein ausgeliefertes Gerät mit Format 1 gibt es nicht.
+
+**Wann ein neuer Header geschrieben wird** (kostet 3 Slots, also 3 Datensätze Platz):
+
+- beim ersten Datensatz nach einem Neustart (neue Sitzung),
+- wenn sich Intervall oder Sensorauswahl ändern oder das Logging mit „start“ neu beginnt (das Raster beginnt dann neu),
+- wenn der nächste Datensatz nicht genau ein Intervall nach dem vorigen liegt: Das Logging pausierte, solange ein Handy verbunden war, die Sensor-Work-Queue antwortete nicht rechtzeitig (dann gibt es für diesen Takt keinen Datensatz) oder die Datalog-Work-Queue kam um ein ganzes Intervall zu spät. Fallen nur die Sensoren selbst aus, entsteht ein Datensatz mit lauter „nicht verfügbar“ und kein neuer Header,
+- wenn die erste Echtzeit einer Sitzung eintrifft (sofort geschrieben, auch wenn danach kein Datensatz mehr folgt),
+- wenn ein Sektor voll ist (der nächste Sektor beginnt immer mit einem Header),
+- nach „erase“.
+
+Jeder Sektor beginnt mit einem Segment-Header. Weitere Header stehen mitten im Sektor, wenn sich Zeit oder Einstellungen ändern. Ein Header mitten im Sektor wird nur geschrieben, wenn danach
+noch mindestens ein Datensatz hineinpasst, sonst beginnt der nächste Sektor.
+
+Die Datensätze liegen auf einem festen Raster (Start plus n mal Intervall, gemessen in Betriebszeit), nicht „ein Intervall nach dem Schreiben des letzten Datensatzes“.
+
+Zum Client geht weiter das Format von v1 (`datalog_record_export()`), siehe [Datenformat](#datenformat): int32-Zeit, dann je ein float32 für CO₂, Temperatur, Luftfeuchtigkeit, Druck [hPa] nach Maske, höchstens 20 Byte.
 
 ### Speicher
 
@@ -182,7 +209,7 @@ höchstens 20 Byte. Ein Datensatz im Flash braucht 16 Byte; v1 reservierte laut 
 |--|-----|-----------------|
 | Ort | externer SPI-Flash, Partition `datalog` | externer SPI-Flash, Partition `datalog` (Offset `0x7A000`) |
 | Größe | – | 1560 KB (`0x186000` Byte) |
-| Platz je Datensatz | 32 Byte (Slot) | 16 Byte (Slot) |
+| Platz je Datensatz | 32 Byte (Slot) | 10 Byte (Slot) |
 | Verhalten beim Start | Das Log wird bei jedem Start gelöscht (`init_datalog()`), nur die Einstellungen bleiben | Das Log wird beim Start nicht gelöscht, die Position wird aus dem Flash wiedergefunden |
 | Neue Sensorauswahl | löscht das Log | löscht das Log nicht |
 
@@ -191,63 +218,92 @@ und den Konstanten in [datalog_record.h](../../app/src/datalog/datalog_record.h)
 
 1. Größe der Partition: `0x186000` Byte = 1 597 440 Byte.
 2. Sektoren: 1 597 440 geteilt durch 4096 Byte ergibt **390 Sektoren**.
-3. Slots je Sektor: 4096 geteilt durch 16 Byte ergibt 256 Slots. Slot 0 ist der Header, bleiben **255 Datensätze je Sektor**.
-4. Alle Sektoren zusammen: 390 mal 255 ergibt **99 450 Datensätze**. Das sind 99 450 mal 16 = 1 591 200 Byte. Die übrigen 6240 Byte (390 Header zu je 16 Byte) halten die Sektor-Header.
+3. Slots je Sektor: 4096 geteilt durch 10 Byte ergibt **409 Slots** (6 Byte bleiben ungenutzt).
+4. Ein Segment-Header braucht 3 Slots, bleiben **406 Datensätze je Sektor**, wenn ein Sektor nur seinen eigenen Header enthält.
+5. Alle Sektoren zusammen: 390 mal 406 ergibt **höchstens 158 340 Datensätze**. Das sind 1 583 400 Byte. Dazu kommen 390 Header zu je 30 Byte (11 700 Byte) und 390 mal 6 ungenutzte Byte (2340 Byte): zusammen die 1 597 440 Byte der Partition.
 
-Wenn der Ring voll ist, wird beim Weiterschreiben der älteste Sektor gelöscht. Danach sind es kurzzeitig nur 389 mal 255 = 99 195 Datensätze, bis der neue Sektor wieder gefüllt ist.
-Im vollen Betrieb liegen also zwischen 99 195 und 99 450 Datensätze im Flash. Aus diesen Zahlen folgt die Zeit, die der Ring abdeckt (Datensätze mal Intervall):
+**Jeder zusätzliche Segment-Header kostet 3 Datensätze.** 158 340 sind also die Obergrenze, die nur erreicht wird, wenn jeder Sektor genau einen Header hat. Häufige Neustarts, Pausen wegen eines
+verbundenen Handys oder ein neues Intervall verbrauchen Platz.
 
-| Intervall | Dauer bei 99 450 Datensätzen |
-|-----------|------------------------------|
-| 30 s (Standard bei „start“ ohne Intervall) | 2 983 500 s, rund 34,5 Tage |
-| 300 s (Standard beim ersten Start ohne Einstellungen) | 29 835 000 s, rund 345 Tage |
+Wenn der Ring voll ist, wird beim Weiterschreiben der älteste Sektor gelöscht. Danach sind es kurzzeitig nur 389 mal 406 = 157 934 Datensätze (mit einem Header je Sektor), bis der neue Sektor wieder gefüllt ist.
+Im vollen Betrieb liegen also zwischen etwa 157 934 und 158 340 Datensätze im Flash, bei zusätzlichen Headern entsprechend weniger. Die Zeit, die der Ring abdeckt (Datensätze mal Intervall), bei
+höchstens 158 340 Datensätzen und ohne zusätzliche Header:
 
-Die Datensatzgröße im Flash ist immer 16 Byte, unabhängig davon, wie viele Sensoren ausgewählt sind.
+| Intervall | Dauer bei 158 340 Datensätzen |
+|-----------|-------------------------------|
+| 30 s (Standard bei „start“ ohne Intervall) | 4 750 200 s, rund 55 Tage |
+| 300 s (Standard beim ersten Start ohne Einstellungen) | 47 502 000 s, rund 550 Tage |
+
+Die Datensatzgröße im Flash ist immer 10 Byte, unabhängig davon, wie viele Sensoren ausgewählt sind.
 
 ## Ring im Flash
 
 Der Code in `datalog.c` benutzt die Partition Sektor für Sektor:
 
 - **Schreiben.** Ein Datensatz kommt in den nächsten freien Slot des aktuellen Sektors. Ist der Sektor voll (oder das Log noch leer),
-  wird der nächste Sektor des Rings (mit Umlauf von hinten nach vorn) zuerst gelöscht und bekommt dann einen Header mit einer um eins höheren Sequenznummer
+  wird der nächste Sektor des Rings (mit Umlauf von hinten nach vorn) zuerst gelöscht und bekommt dann einen Segment-Header mit einer um eins höheren Sequenznummer
   als der Sektor davor. Die allererste Sequenznummer ist 1. Ein Slot wird zwischen zwei Löschvorgängen nur einmal beschrieben. Schlägt ein Schreibzugriff fehl,
   gilt der Slot trotzdem als belegt.
-- **Position nach einem Neustart finden.** `ring_scan()` liest den Header jedes Sektors. Der Sektor mit der höchsten gültigen Sequenznummer ist der, in dem zuletzt geschrieben wurde.
-  Darin sucht der Code ab Slot 1 den ersten völlig leeren Slot. Dort geht es weiter. Beschädigte Slots auf dem Weg zählen als belegt. Im Flash muss dafür nichts Zusätzliches
+- **Position nach einem Neustart finden.** `ring_scan()` liest den Header am Anfang jedes Sektors. Der Sektor mit der höchsten gültigen Sequenznummer ist der, in dem zuletzt geschrieben wurde.
+  Darin liest der Code alle Slots bis zum ersten völlig leeren. Dort geht es weiter. Beschädigte Slots auf dem Weg zählen als belegt. Aus dem zuletzt gefundenen Header und der Zahl der Slots dahinter
+  ergibt sich die Logger-Zeit, bei der es weitergeht (siehe [Zeit](#zeit)). Im Flash muss dafür nichts Zusätzliches
   gemerkt werden. Das Log übersteht deshalb Neustarts und Firmware-Updates, solange die Partition `datalog` nicht überschrieben wird.
-- **Lesereihenfolge.** `ring_for_each()` beginnt beim ältesten Sektor, das ist der Sektor nach dem aktuellen. Ein Sektor gehört nur dann zum Ring, wenn seine Sequenznummer genau der Zahl entspricht,
+- **Lesereihenfolge.** `dump()` beginnt beim ältesten Sektor, das ist der Sektor nach dem aktuellen. Ein Sektor gehört nur dann zum Ring (`ring_sector()` prüft das), wenn seine Sequenznummer genau der Zahl entspricht,
   die ein lückenlos beschriebener Ring an dieser Stelle hätte. Veraltete Sektoren aus früheren Läufen werden so nicht mitgelesen. Gelesen wird in Stücken zu je 16 Slots.
-- **Ring voll.** Dann wird der älteste Sektor gelöscht und neu benutzt. Die 255 ältesten Datensätze verschwinden auf einen Schlag. Es gibt keine Warnung.
+- **Ring voll.** Dann wird der älteste Sektor gelöscht und neu benutzt. Die ältesten Datensätze (bis zu 406) verschwinden auf einen Schlag. Es gibt keine Warnung.
 
 ### Was „Löschen“ wirklich tut
 
 Der Befehl „erase“ (`ring_clear()`) löscht **nur einen einzigen Sektor**: den nächsten des Rings. Dieser Sektor bekommt einen Header, dessen Sequenznummer um die Zahl der Sektoren plus eins
-höher ist als die bisher höchste (hier also um 391). Keiner der anderen Sektoren kann damit noch die erwartete Sequenznummer haben, und `ring_for_each()` liest sie nie mehr.
+höher ist als die bisher höchste (hier also um 391). Keiner der anderen Sektoren kann damit noch die erwartete Sequenznummer haben, und `ring_sector()` zählt sie nicht mehr zum Ring.
 Die alten Datensätze stehen physisch weiter im Flash, bis ihre Sektoren wiederverwendet werden. Das Löschen ist also schnell, aber kein sicheres Entfernen der Daten.
+Der neue Header trägt die aktuelle Logger-Zeit. Nach einem Neustart läuft die Logger-Zeit deshalb von diesem Header aus weiter (aus dem Code abgeleitet, nicht getestet).
 Bei einem leeren Log tut der Befehl nichts. Ob das Löschen gelang, meldet der Code nicht zurück.
 
-## Logger-Uhr
+## Zeit
 
-Das Gerät hat keine Echtzeituhr. Die Zeit in einem Datensatz zählt ganze Sekunden einer „Logger-Uhr“. Sie berechnet sich als Basiswert plus Sekunden seit dem Einschalten (die Betriebszeit, im Code `uptime`).
+Das Gerät hat keine Echtzeituhr. Es gibt zwei Zeitangaben, die zusammen die Zeit eines Datensatzes ergeben.
 
-- Der Basiswert ist nach einem Neustart der Zeitstempel des zuletzt gespeicherten Datensatzes plus eine Sekunde. Gibt es keinen gültigen Datensatz, ist er 0.
-  Gesucht wird in `ring_scan()` im aktuellen Sektor, und falls dieser nur seinen Header enthält, im letzten Slot des Sektors davor (nur wenn dessen Sequenznummer um eins niedriger ist).
-- Die Zeit ist also innerhalb eines Einschaltzyklus genau. Eine Pause ohne Strom taucht als **keine Lücke** in den Zeitstempeln auf.
-- Nach „erase“ und einem Neustart gibt es keinen gültigen Datensatz mehr, die Uhr beginnt wieder bei 0. Ohne Neustart läuft sie nach „erase“ einfach weiter.
-- Die Uhr ist nicht mit der Uhr des Handys abgeglichen.
+### Logger-Zeit und Sitzungen
+
+Die **Logger-Zeit** zählt ganze Sekunden. Sie berechnet sich als Basiswert plus Sekunden seit dem Einschalten (die Betriebszeit, im Code `uptime`).
+
+- Nach einem Neustart ist der Basiswert die Logger-Zeit des Datensatzes, der auf den zuletzt gespeicherten folgen würde: Zeit im letzten Header plus Zahl der Slots dahinter mal Intervall.
+  Die Logger-Zeit läuft also ein Intervall nach dem letzten Datensatz weiter (dazu kommt die Betriebszeit bis zum ersten neuen Datensatz). Gibt es keinen gültigen Header, ist der Basiswert 0.
+- Die Zeit ist innerhalb eines Einschaltzyklus genau. Eine Pause ohne Strom taucht auf der Logger-Zeit als **keine Lücke** auf.
+- Ein Einschaltzyklus heißt **Sitzung**. Jeder Neustart beginnt eine neue Sitzung. Die Sitzungsnummer steht in jedem Header.
+
+Die Zeit eines Datensatzes wird aus dem Header davor berechnet: Der Datensatz an Position n hinter einem Header (n = 0, 1, …) wurde zur Logger-Zeit `clock + n * interval` aufgenommen.
+
+### Echtzeit von phyphox
+
+phyphox schickt bei jedem Ereignis die Systemzeit des Handys mit (17 Byte auf `cddf0004`, siehe [Run-Control](../ble-schnittstelle.md#control-run)).
+Die Firmware übernimmt davon Folgendes:
+
+- Sie nimmt die Systemzeit nur an, wenn sie zwischen dem 1. Januar 2020 und dem 1. Januar 2100 liegt. Little endian akzeptiert sie auch (verkehrt herum gelesen liegt eine Zeit nie in diesem Bereich).
+  Ein Schreibzugriff von einem Byte (wie in den Testskripten) funktioniert wie bisher und trägt keine Zeit.
+- Nur die **erste** Zeit einer Sitzung zählt. Sie wird in einem Segment-Header gespeichert, sofort und auch dann, wenn danach kein Datensatz mehr folgt, und **datiert alle Datensätze dieser Sitzung**, auch die,
+  die vor ihrem Eintreffen aufgenommen wurden (die Betriebszeit läuft durch). Spätere Zeiten derselben Sitzung werden ignoriert.
+- Die Zeit kommt über den Kanal `time_sync_chan` (gesendet von [gatt.c](../../app/src/ble/gatt.c), gehört von `datalog.c`). Die Auflösung ist eine Sekunde.
+- Die Drift des 32-kHz-Quarzes wird nicht korrigiert. Sie ist nicht gemessen.
+
+!!! warning "Noch nicht mit der phyphox-App geprüft"
+    Das Byte-Layout des 17-Byte-Frames stammt aus der phyphox-Arduino-Bibliothek und ist mit der echten App (Android, iOS) auf dieser Firmware noch nicht ausprobiert.
+    Getestet wurde mit einer Zeit, die ein Skript geschickt hat (siehe [Messungen am Board](#messungen-am-board)).
 
 ## Aufzeichnen
 
 - **Start.** Die Initialisierung (`init_work_handler()`) läuft auf der Datalog-Work-Queue, damit sie das Hochfahren nicht aufhält. Sie öffnet die Partition, ruft `ring_scan()` auf, lädt oder
   importiert die Einstellungen und plant das erste Aufzeichnen. Lässt sich der Flash nicht öffnen, bleibt der Logger abgeschaltet (Fehlermeldung im Log).
-- **Takt.** Der Aufzeichnungsauftrag plant sich als Erstes selbst für das nächste Intervall ein. Das Intervall wird dadurch nicht um die Lesezeit länger.
+- **Takt.** Die Datensätze liegen auf einem festen Raster in Betriebszeit (Start plus n mal Intervall). Der Aufzeichnungsauftrag plant sich als Erstes selbst für den nächsten Rasterpunkt ein.
+  Das Intervall wird dadurch nicht um die Lesezeit länger. Kommt der Auftrag um ganze Intervalle zu spät, werden diese Rasterpunkte ausgelassen und es beginnt ein neuer Segment-Header.
   Läuft der Logger nicht, ist die Maske 0 oder das Intervall 0, plant er sich nicht neu.
-- **Handy verbunden.** Dann tut der Auftrag nichts, weil die Sensoren der laufenden Messung gehören. Es entstehen Lücken im Log, der Takt läuft aber weiter.
+- **Handy verbunden.** Dann tut der Auftrag nichts, weil die Sensoren der laufenden Messung gehören. Es entstehen Lücken im Log, der Takt läuft aber weiter. Dauerte die Verbindung länger als ein Intervall, steht der nächste Datensatz hinter einem neuen Header.
 - **Sensoren lesen.** `phyfob_sensor_read_all()` in [sensor_common.c](../../app/src/sensors/sensor_common.c) bittet die Sensor-Work-Queue, jeden ausgewählten Sensor einmal zu lesen, und wartet darauf.
   Zuordnung: STCC4 liefert CO₂, HDC1080 Temperatur und Luftfeuchtigkeit, BMP581 den Druck. Die Temperatur des BMP581 und der LSM6DSR werden nicht geloggt. Die Sensoren werden in alphabetischer Reihenfolge
   ihrer Namen gelesen, damit der HDC1080 vor dem STCC4 kommt, der Temperatur und Luftfeuchtigkeit zur Korrektur seines CO₂-Werts nutzt (so steht es im Kommentar). Ist ein Sensor nicht bereit oder schlägt sein Lesen fehl, bleibt sein Wert `NAN`.
   Antwortet die Sensor-Work-Queue nicht innerhalb von `CONFIG_PHYFOB_SENSOR_READ_TIMEOUT_S` (Standard 10 s), gibt es für diesen Takt keinen Datensatz.
-- **Schreiben.** `datalog_record_encode()` baut den 16-Byte-Datensatz, `ring_append()` schreibt ihn. Auch ein Datensatz ohne einen einzigen gültigen Wert (Maske 0) wird geschrieben.
+- **Schreiben.** `datalog_record_encode()` baut den 10-Byte-Datensatz, `log_append()` schreibt ihn und stellt bei Bedarf einen Segment-Header davor. Auch ein Datensatz ohne einen einzigen gültigen Wert (Maske 0) wird geschrieben.
 
 ### Einstellungen der Kconfig
 
@@ -263,11 +319,12 @@ Das Gerät hat keine Echtzeituhr. Die Zeit in einem Datensatz zählt ganze Sekun
 
 Der Befehl „dump“ startet `dump()` auf der Datalog-Work-Queue. Das Auslesen **läuft nur, solange eine Messung läuft**, das heißt, nachdem das Handy `0x01` auf die Run-Control-Characteristic `cddf0004` geschrieben hat
 (Kanal `run_ctrl_chan`). Ohne laufende Messung, bei Maske 0 oder ohne geöffneten Flash kehrt `dump()` ohne Meldung an das Handy zurück.
-Der Beginn der Messung ist der Nullpunkt der Zeit im ausgelesenen Format.
+Der Beginn der Messung ist der Nullpunkt der Zeit im ausgelesenen Format. Das Format auf dem Draht ist gegenüber Format 1 unverändert.
 
 - **Reihenfolge.** Vom ältesten zum neuesten Datensatz.
-- **Zeit.** Die Zeit eines Datensatzes im Paket ist seine Logger-Zeit minus die Logger-Zeit zu Beginn der Messung, in ganzen Sekunden. Datensätze von vor der Messung sind negativ.
-- **Alter.** Bei einem Alter ungleich 0 werden nur Datensätze gesendet, deren Zeit nicht älter ist als „jetzt minus Alter in Minuten mal 60“ auf der Logger-Uhr. Ist das Alter größer als die Logger-Zeit, gilt alles.
+- **Zeit.** Die Zeit eines Datensatzes im Paket sind Sekunden relativ zum Beginn der Messung. Datensätze von vor der Messung sind negativ. Wie die Zeit entsteht, hängt davon ab, aus welcher Sitzung der Datensatz stammt (nächster Abschnitt).
+- **Alter.** Bei einem Alter ungleich 0 werden nur Datensätze gesendet, deren Zeit nicht älter ist als „jetzt minus Alter in Minuten mal 60“. „Jetzt“ ist die aktuelle Logger-Zeit, die Zeit der Datensätze ist die oben beschriebene.
+  Das Alter bezieht sich also auch auf die verschobenen Zeiten früherer Sitzungen. Ist das Alter größer als die Logger-Zeit, gilt alles.
 - **Pakete.** Die Notifications sind höchstens 244 Byte (und nicht größer als die Verbindung erlaubt). Ein Paket wird gesendet, wenn der nächste Datensatz mit seiner Höchstgröße von 20 Byte nicht mehr hineinpasst,
   die Pakete sind deshalb unter Umständen etwas kürzer als möglich. Ist die erlaubte Nutzlast kleiner als 20 Byte, wird nicht gesendet.
 - **Takt (Flusskontrolle).** Jedes Paket geht über `ble_gatt_notify()` mit 5 s Wartezeit (siehe [Bluetooth, Flusskontrolle](ble.md#flusskontrolle)). Dem Bluetooth-Stack werden gleichzeitig höchstens so viele Notifications übergeben, wie die Option
@@ -276,10 +333,45 @@ Der Beginn der Messung ist der Nullpunkt der Zeit im ausgelesenen Format.
 - **Verbindung bricht ab oder Messung endet.** Nach jedem Datensatz prüft der Code, ob die Verbindung noch besteht und die Messung noch läuft. Sonst endet die Schleife. Fehlt die Verbindung, scheitert auch der Versuch, das letzte Paket zu senden
   (`-ENOTCONN`), und das Auslesen gilt als abgebrochen. Der Code merkt sich nicht, was schon gesendet wurde. Ein neuer „dump“ beginnt wieder beim Ältesten. Das Log selbst wird durch ein Auslesen nie verändert.
 - **Ende.** Der Code sendet keine Abschlussmarke. Das Handy erkennt das Ende nur daran, dass keine Daten mehr kommen. Im Log der Firmware steht am Schluss die Zahl der gesendeten Datensätze und die Dauer in Millisekunden.
+- **Keine Trennmarke zwischen Sitzungen.** Zwischen zwei Sitzungen steht kein Trenndatensatz, und die Zahl der Datensätze ohne Datum ist nirgends abrufbar. Beides war im Konzept angedacht und ist nicht gebaut (offen).
 
-!!! note "Noch offen"
-    Wie schnell ein volles Log ausgelesen wird, ist nicht gemessen. Auch die Dauer eines Schreibzugriffs und eines Sektor-Löschens im Flash steht nirgends im Code.
-    Der Logger-Thread ist während dieser Zeit blockiert.
+### Wo die Datensätze auf der Zeitachse liegen
+
+Die Zeit eines Datensatzes wird beim Auslesen zusammengesetzt: Logger-Zeit aus dem Header (`clock + n * interval`), dazu je nach Fall eine Verschiebung. Drei Fälle:
+
+| Fall | Wo die Datensätze liegen |
+|------|--------------------------|
+| **Laufende Sitzung** (seit dem letzten Neustart) | Genau, nach der Betriebszeit. Das gilt auch für Datensätze, die vor dem Bekanntwerden der Echtzeit aufgenommen wurden. |
+| **Frühere Sitzung, die die Echtzeit kannte**, ausgelesen in einer Sitzung, die sie auch kennt | An ihrem wirklichen Abstand: Die Zeit ohne Strom zwischen den Sitzungen ist als Lücke sichtbar. |
+| **Frühere Sitzung, die nie eine Zeit bekam**, oder ein Lesegerät, das keine Zeit schickt (Ereignis mit einem Byte) | Direkt vor der Sitzung, die auf sie folgt, ohne Lücke (die wirkliche Pause ist unbekannt). Schickt das Lesegerät keine Zeit, folgen alle früheren Sitzungen lückenlos aufeinander, wie in Format 1. |
+
+Technisch bekommt eine Sitzung ohne Zeit die Verschiebung der nächsten Sitzung, die eine Zeit kennt (`look_ahead()` in `datalog.c`). Gibt es keine, bleibt sie dort, wo die Logger-Zeit sie hinlegt.
+Das „Alter“ des Befehls „dump“ bezieht sich auf diese zusammengesetzten Zeiten.
+
+## Messungen am Board
+
+Alle Zahlen stammen von **einem Board (A50)**, mit einem **Debug-Build mit Testbefüllung** (`overlays/datalog_test.conf`, Befehl `0x7E`), am **11. November 2026**. Die Datensätze der Füllversuche sind künstlich, keine Sensorwerte.
+
+| Versuch | Ergebnis |
+|---------|----------|
+| Drei Sitzungen (Skript, gefälschte Uhr: der letzten Sitzung wurde eine Zeit 3600 s in der Zukunft mitgeteilt) | Sitzung A (3 Datensätze vor, 3 nach dem Bekanntwerden der Zeit) kam 3602 s vor Sitzung B heraus. B (nie ein Handy gesehen, 9 Datensätze) lag direkt vor C (2 s Lücke = Neustart). C war exakt. |
+| „dump“ mit maximalem Alter 1 min | Es kamen nur B und C zurück (38 von 52 Datensätzen). |
+| Testbefüllung 3 × 65 535 Datensätze (der Ring läuft über), danach Neustart und Auslesen | 158 061 Datensätze kamen in 46,8 s zurück (3374 Datensätze/s). Alle Abstände waren 1 s, außer an den beiden Füllgrenzen und am Neustart. |
+| Testbefüllung 1000 Datensätze | 1000 kamen zurück, alle 1 s auseinander. |
+| Dauer der Testbefüllung | 65 535 Datensätze zu füllen dauerte etwa 57 s. Das schließt das Löschen von etwa 160 Sektoren ein. |
+
+158 061 liegt unter dem Maximum von 158 340. Der Grund ist aus dem Code abgeleitet, nicht einzeln nachgeprüft: Beim Umlauf wurde der älteste Sektor gelöscht, und die Füllgrenzen
+sowie der Neustart brauchten zusätzliche Header.
+Die Dauer eines einzelnen Schreibzugriffs und eines einzelnen Sektor-Löschens ist nicht gemessen. Die Verbindungsparameter beim Auslesen sind in den Messdaten nicht festgehalten.
+
+## Nicht getestet
+
+- Die Zeit, die die **echte phyphox-App** (Android, iOS) schickt. Getestet wurde nur mit einem Skript.
+- **Stromausfall während des Schreibens** (beschädigter Slot, beschädigter Header). Der Code behandelt beides, es wurde nie ausgelöst.
+- **Mehr als drei Sitzungen**, Überlauf der Sequenznummer oder der Sitzungsnummer.
+- **Stromverbrauch** des Loggers.
+- Drift der Uhr (32-kHz-Quarz): nicht korrigiert, nicht gemessen.
+- Alles Übrige auf dieser Seite (BTHome, Übernahme der v1-Einstellungen, Deep Power Down des Flash) beschreibt den Code. Dafür liegt hier keine Messung vor.
 
 ## BTHome
 
@@ -309,8 +401,8 @@ Der Logger schreibt nur nach einem Intervall und pausiert, solange ein Handy ver
 ## Wo im Code?
 
 - [app/src/datalog/](../../app/src/datalog/) – Modul
-- [app/src/datalog/datalog.c](../../app/src/datalog/datalog.c) – Ring (`ring_*`), Logger-Uhr (`logger_now()`), `tick_work_handler()`, `dump()`, `cmd_work_handler()`, `datalog_validate_cmd()`, `cfg_import_v1()`
-- [app/src/ble/gatt.c](../../app/src/ble/gatt.c) – `datalog_cfg_read()`, `datalog_cfg_write()` und `ble_gatt_notify()`
+- [app/src/datalog/datalog.c](../../app/src/datalog/datalog.c) – Ring (`ring_*`, `segment_begin()`, `log_append()`), Logger-Zeit (`logger_now()`), Echtzeit (`sync_work_handler()`), `tick_work_handler()`, `dump()`, `cmd_work_handler()`, `datalog_validate_cmd()`, `cfg_import_v1()`
+- [app/src/ble/gatt.c](../../app/src/ble/gatt.c) – `datalog_cfg_read()`, `datalog_cfg_write()`, `ble_gatt_notify()` und `run_ctrl_write()` (veröffentlicht die Echtzeit auf `time_sync_chan`)
 - [app/src/ble/bthome.c](../../app/src/ble/bthome.c) – BTHome-Nutzlast
 - [app/src/app/app_sm.c](../../app/src/app/app_sm.c) – BTHome-Burst im Zustandsautomaten
 - [app/src/app/app_settings.c](../../app/src/app/app_settings.c) – Settings laden

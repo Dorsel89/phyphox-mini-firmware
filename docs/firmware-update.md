@@ -44,7 +44,7 @@ Die App gibt es für Android und iOS (Name: **nRF Connect Device Manager**, Hers
 
 1. Die Datei `dfu_application.zip` auf das Handy kopieren (zum Beispiel per Cloud-Ordner oder E-Mail).
 2. Messung in phyphox beenden und phyphox verlassen, damit es keine Verbindung zum Board hält.
-3. In nRF Connect Device Manager das Board suchen (Name `phyphox:mini <Buchstabe><Nr.>`) und verbinden.
+3. In nRF Connect Device Manager das Board suchen (Name `phyphox:mini <Buchstabe(n)><Nr.>`) und verbinden.
 4. Im Bereich für das Image-Update (Firmware Upgrade) die Datei `dfu_application.zip` auswählen.
 5. Die Betriebsart wählen (siehe unten): **„Test only“**.
 6. Bei „Estimated swap time“ einen großen Wert eintragen (Vorschlag: 60 Sekunden). Die App wartet nach dem Reset so

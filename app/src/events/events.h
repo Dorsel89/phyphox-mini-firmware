@@ -17,6 +17,7 @@
  * | datalog_cmd_chan| ble (GATT write)   | datalog                            |
  * | bthome_chan     | datalog            | ble (advertising payload), app     |
  * | battery_chan    | power (battery)    | ble (battery service)              |
+ * | time_sync_chan  | ble (GATT write)   | datalog                            |
  *
  * All observers are zbus *listeners*: their callback runs right inside
  * zbus_chan_pub(), in the thread of the publisher. A callback therefore only
@@ -169,9 +170,17 @@ struct battery_msg {
 	uint16_t millivolt;
 };
 
+/** The wall-clock time a client sent along (phyphox does with every event). */
+struct time_sync_msg {
+	/** Unix time (UTC) in milliseconds. */
+	int64_t utc_ms;
+	/** Uptime ticks at the moment the time arrived. */
+	int64_t uptime_ticks;
+};
+
 ZBUS_CHAN_DECLARE(conn_state_chan, run_req_chan, run_ctrl_chan, app_state_chan,
 		  sensor_cfg_chan, sensor_data_chan, datalog_cmd_chan, bthome_chan,
-		  battery_chan);
+		  battery_chan, time_sync_chan);
 
 #ifdef __cplusplus
 }

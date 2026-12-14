@@ -6,7 +6,6 @@
 
 /dts-v1/;
 #include <nordic/nrf52832_qfaa.dtsi>
-#include <zephyr/dt-bindings/sensor/bmp581.h>
 #include <zephyr/dt-bindings/sensor/stcc4.h>
 #include "phyfob-pinctrl.dtsi"
 
@@ -96,14 +95,14 @@
 	};
 
 	bmp581: bmp581@46 {
+		/*
+		 * Only the binding is used: the firmware accesses the sensor
+		 * itself and switches Zephyr's driver off (CONFIG_BMP581=n).
+		 * It sets the interrupt pin to push-pull, active high.
+		 */
 		compatible = "bosch,bmp581";
 		reg = <0x46>;
-		/* The driver switches the pin to push-pull, active high. */
 		int-gpios = <&gpio0 17 GPIO_ACTIVE_HIGH>;
-		power-mode = <BMP581_DT_MODE_FORCED>;
-		press-osr = <BMP581_DT_OVERSAMPLING_16X>;
-		temp-osr = <BMP581_DT_OVERSAMPLING_1X>;
-		press-iir = <BMP581_DT_IIR_FILTER_BYPASS>;
 	};
 
 	stcc4: stcc4@64 {

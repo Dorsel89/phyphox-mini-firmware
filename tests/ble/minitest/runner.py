@@ -2,6 +2,8 @@
 import argparse
 import asyncio
 import sys
+import traceback
+from pathlib import Path
 
 from . import spec, store
 from .ble import MiniDevice, add_common_arguments, conn_params_from_args
@@ -29,12 +31,23 @@ async def identify(dev):
     return dev.address, store.short_name(dev.name), firmware
 
 
+def where(exc):
+    """The innermost frames of the test code an exception passed through, e.g.
+    "test_datalog_time.py:443 sessions > ble.py:329 smp_reset". A TimeoutError
+    has no text of its own, so without this the report says nothing."""
+    here = Path(__file__).resolve().parents[1]
+    own = [f for f in traceback.extract_tb(exc.__traceback__)
+           if here in Path(f.filename).resolve().parents]
+    return " > ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in own[-3:])
+
+
 async def run_with_device(run_fn, dev, rep, args, identity=None):
     """Run one test against an already connected device and store the result."""
     try:
         await run_fn(dev, rep, args)
     except Exception as exc:                      # noqa: BLE001 - report, do not crash
-        rep.check("Testlauf ohne Ausnahme", False, f"{type(exc).__name__}: {exc}")
+        rep.check("Testlauf ohne Ausnahme", False,
+                  f"{type(exc).__name__}: {exc} (in {where(exc)})")
 
     # Stored even without metrics: the report shows pass/fail per board, and
     # a test like device-info has verdicts but nothing to measure.

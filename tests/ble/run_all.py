@@ -4,6 +4,7 @@
     python run_all.py --address E8:C6:21:E2:29:78
     python run_all.py --board A19 --fast            # kurze Fassung
     python run_all.py --board A19 --only lsm6dsr,datalog
+    python run_all.py --board A19 --only datalog-time   # Sitzungen und Uhrzeit, 4 Resets
     python run_all.py --all --fast                  # alle Boards in Reichweite
 
 All results land in the shared measurement store, tagged with the same run
@@ -24,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import make_report                                                 # noqa: E402
 import test_bmp581, test_config, test_datalog, test_datalog_reset  # noqa: E402
+import test_datalog_time                                           # noqa: E402
 import test_device_info, test_hdc1080, test_lsm6dsr, test_stcc4   # noqa: E402
 from bleak import BleakScanner                                     # noqa: E402
 from minitest import spec, store                                   # noqa: E402
@@ -60,6 +62,16 @@ TESTS = [
       "state": test_datalog_reset.DEFAULT_STATE, "restore": True},
      {"phase": "auto", "interval": 1, "log_seconds": 10.0, "idle": 3.0,
       "state": test_datalog_reset.DEFAULT_STATE, "restore": True}),
+    # four resets (SMP, like datalog-reset; skips itself without SMP): sessions
+    # and wall-clock time of the logger. Takes 4 to 8 minutes, the short
+    # version only saves the logging pauses. Leaves the board connected.
+    ("datalog-time", test_datalog_time.run,
+     {"interval": 1, "a_seconds": 8.0, "b_seconds": 10.0, "c_seconds": 6.0,
+      "d_seconds": 6.0, "gap": 3600, "max_age": 1, "idle": 3.0, "reset": "auto",
+      "reset_cmd": None, "reboot_wait": 5.0, "restore": True},
+     {"interval": 1, "a_seconds": 6.0, "b_seconds": 8.0, "c_seconds": 5.0,
+      "d_seconds": 5.0, "gap": 3600, "max_age": 1, "idle": 3.0, "reset": "auto",
+      "reset_cmd": None, "reboot_wait": 5.0, "restore": True}),
 ]
 
 # a device only counts as a phyphox:mini if it has these

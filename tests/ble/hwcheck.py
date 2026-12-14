@@ -112,14 +112,15 @@ async def capture_many(streams, seconds, settle=0.0):
 
 
 def parse_board_list(text):
-    """'A19, A20-A25; b3' -> ['A19', 'A20', ..., 'A25', 'B03']. Anything
-    that does not look like letter+number is taken as it is (custom names)."""
+    """'A19, A20-A25; b3; AB01-AB03' -> ['A19', 'A20', ..., 'A25', 'B03',
+    'AB01', 'AB02', 'AB03']. Anything that does not look like 1-2 letters +
+    number is taken as it is (custom names)."""
     out = []
     text = re.sub(r"\s*-\s*", "-", text or "")
     for token in re.split(r"[,;\s]+", text):
         if not token:
             continue
-        m = re.fullmatch(r"([A-Za-z])(\d{1,2})(?:-([A-Za-z])?(\d{1,2}))?", token)
+        m = re.fullmatch(r"([A-Za-z]{1,2})(\d{1,2})(?:-([A-Za-z]{1,2})?(\d{1,2}))?", token)
         if not m:
             out.append(token)
             continue

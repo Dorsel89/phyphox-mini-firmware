@@ -301,6 +301,41 @@ class MiniDevice:
         await self.write(spec.LSM_CFG, spec.lsm_config(0x00, 0x04))
 
 
+# -- resetting the board over BLE ------------------------------------------------
+# There is exactly one way to reset a board over BLE: the SMP service (MCUmgr
+# "os reset"), which only exists in a build with bootloader. Shared by
+# test_datalog_reset.py and test_datalog_time.py.
+
+def reset_unavailable(dev):
+    """Why a reset over BLE is not possible, or None."""
+    if not dev.has_service(spec.SMP_SERVICE):
+        return "kein SMP-Service: Build ohne Bootloader"
+    try:
+        import smpclient                                   # noqa: F401
+    except ImportError:
+        return "Python-Paket smpclient fehlt (pip install smpclient)"
+    return None
+
+
+async def smp_reset(address, timeout=30.0, connect_timeout=90.0):
+    """Reset the board through MCUmgr (needs the smpclient package). The call
+    opens its own BLE connection, so the board must not be connected to us.
+
+    smpclient puts the scan and the connection attempt under one timeout and
+    raises a TimeoutError without text when it runs out. Windows sometimes
+    needs most of a minute to see the board (56 s in a run on 2026-11-12), so
+    the connection gets more time than the request."""
+    from smpclient import SMPClient
+    from smpclient.generics import error
+    from smpclient.requests.os_management import ResetWrite
+    from smpclient.transport.ble import SMPBLETransport
+
+    async with SMPClient(SMPBLETransport(), address, connect_timeout) as client:
+        response = await client.request(ResetWrite(), timeout)
+        if error(response):
+            raise RuntimeError(f"SMP-Reset fehlgeschlagen: {response}")
+
+
 def add_common_arguments(parser):
     parser.add_argument("--address", help="BLE-Adresse, z.B. E8:C6:21:E2:29:78")
     parser.add_argument("--board", help="Board-Name ohne Praefix, z.B. A19 "

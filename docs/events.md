@@ -22,6 +22,7 @@ Kopfkommentar von `events.h`. Zusätzlich liest `fota.c` mit `zbus_chan_read()` 
 | `datalog_cmd_chan` | `struct datalog_cmd_msg` (cmd, mask, param) | `gatt.c`, Write auf `cddf1011` | `datalog.c` |
 | `bthome_chan` | `struct bthome_msg` (mask, co2_ppm, temperature_c, humidity_rh, pressure_hpa) | `datalog.c` | `adv.c`, `app_sm.c` |
 | `battery_chan` | `struct battery_msg` (percent, millivolt) | `battery.c` (Ordner `power/`) | `ble_core.c` (setzt den Batteriestand im Battery Service) |
+| `time_sync_chan` | `struct time_sync_msg` (utc_ms, uptime_ticks) | `gatt.c`, Write auf `cddf0004` (nur wenn der Frame eine plausible Systemzeit trägt) | `datalog.c` |
 
 Die Nachrichten im Einzelnen:
 
@@ -33,6 +34,8 @@ Die Nachrichten im Einzelnen:
   **noch nicht gegen den Zustand geprüft**.
 - `run_ctrl_msg`: die **Entscheidung** des Zustandsautomaten. Zur Trennung von Anfrage und Entscheidung gibt es
   die zwei Kanäle `run_req_chan` und `run_ctrl_chan`.
+- `time_sync_msg`: die Echtzeit, die phyphox mit einem Ereignis schickt (Unix-Zeit in ms) und die Betriebszeit in Ticks, zu der sie eintraf.
+  Sie wird vor `run_req_msg` veröffentlicht. Der Datalogger benutzt nur die erste Zeit einer Sitzung ([Datalogger, Zeit](module/datalog.md#zeit)).
 - `sensor_data_msg`: nur eine Referenz auf den Puffer des Sensors. Er ist nur gültig, bis `zbus_chan_pub()` zurückkehrt.
 
 ## Reihenfolge der Beobachter

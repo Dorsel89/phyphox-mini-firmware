@@ -88,6 +88,26 @@ def export(samples, rate_hz, out_dir, state, note, voltage_mv, mode,
 
 
 # ------------------------------------------------------------------ hardware
+def drain(port):
+    """Stop a measurement left running by an aborted run and empty the port.
+    Otherwise the samples still arriving end up in the metadata that
+    get_modifiers() reads, and decoding it fails."""
+    import serial
+    with serial.Serial(port, timeout=0.2) as s:
+        for _ in range(3):
+            s.write(bytes([0x07]))  # AVERAGE_STOP
+            time.sleep(0.3)
+        quiet, t_end = 0, time.monotonic() + 10
+        while quiet <= 10 and time.monotonic() < t_end:
+            n = s.in_waiting
+            if n:
+                s.read(n)
+                quiet = 0
+            else:
+                quiet += 1
+            time.sleep(0.1)
+
+
 def open_ppk2(port):
     from ppk2_api.ppk2_api import PPK2_API
     if port is None:
@@ -98,6 +118,7 @@ def open_ppk2(port):
             sys.exit("Fehler: mehrere PPK2 gefunden (%s) - bitte --port angeben."
                      % ", ".join(devs))
         port = devs[0]
+    drain(port)
     ppk = PPK2_API(port)
     ppk.get_modifiers()  # reads calibration, required before sampling
     return ppk
@@ -106,7 +127,11 @@ def open_ppk2(port):
 def setup_power(ppk, args):
     if args.ampere_mode:
         ppk.use_ampere_meter()
-        ppk.current_vdd = args.voltage_mv  # start_measuring() refuses without it
+        # The supply at VIN is not measured; the value only enters the
+        # conversion, so pass the voltage actually applied. start_measuring()
+        # refuses without it.
+        ppk.current_vdd = args.voltage_mv
+        ppk.toggle_DUT_power("ON")  # without it VIN is not switched to VOUT
     else:
         ppk.use_source_meter()
         ppk.set_source_voltage(args.voltage_mv)
@@ -119,10 +144,14 @@ def acquire(ppk, seconds, settle):
     target = int(seconds * SAMPLE_RATE)
     ppk.start_measuring()
     t_end_settle = time.monotonic() + settle
+    t_first = None
     interrupted = False
     try:
         while total < target:
-            time.sleep(0.05)
+            # The PPK2 sends 400 kB/s. Polled every 50 ms, a third of it was
+            # lost on Windows (2026-11-13: 65 000 samples/s), which also
+            # shrinks the time axis. 10 ms keeps up.
+            time.sleep(0.01)
             data = ppk.get_data()
             if not data:
                 continue
@@ -130,6 +159,8 @@ def acquire(ppk, seconds, settle):
             if time.monotonic() < t_end_settle or not samples:
                 continue
             arr = np.asarray(samples, dtype=np.float32)
+            if t_first is None:
+                t_first = time.monotonic()
             chunks.append(arr)
             total += arr.size
             print("\r  %.0f s von %.0f s" % (min(total, target) / SAMPLE_RATE, seconds),
@@ -143,6 +174,11 @@ def acquire(ppk, seconds, settle):
         except Exception:
             pass
     print()
+    if t_first is not None and total:
+        rate = total / max(time.monotonic() - t_first, 1e-3)
+        if rate < 0.97 * SAMPLE_RATE:
+            print("  WARNUNG: nur %.0f Samples/s angekommen (soll %d) - Messwerte gehen"
+                  " verloren, die Zeitachse stimmt nicht." % (rate, SAMPLE_RATE))
     data = np.concatenate(chunks) if chunks else np.zeros(0, np.float32)
     return data[:target], interrupted
 
@@ -213,11 +249,12 @@ def parse_args():
     ap.add_argument("--note", default="", help="Freitext-Bemerkung")
     ap.add_argument("--keep-raw", action="store_true", help="Rohdaten als .npz speichern")
     ap.add_argument("--downsample", type=float, default=1000.0, help="Trace-Rate in Hz (1000)")
-    ap.add_argument("--voltage-mv", type=int, default=3000, help="Quellspannung in mV (3000)")
+    ap.add_argument("--voltage-mv", type=int, default=3000,
+                    help="Quellspannung in mV (3000); mit --ampere-mode die Spannung an VIN")
     ap.add_argument("--ampere-mode", action="store_true",
                     help="PPK2 als Amperemeter, externe Versorgung")
     ap.add_argument("--power-off-after", action="store_true",
-                    help="DUT-Versorgung am Ende abschalten")
+                    help="Ausgang am Ende abschalten")
     ap.add_argument("--plan", help="Messplan (JSON)")
     ap.add_argument("--no-prompt", action="store_true", help="Plan ohne Enter-Abfragen")
     ap.add_argument("--selftest", action="store_true", help="Offline-Test ohne Hardware")

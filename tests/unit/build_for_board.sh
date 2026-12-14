@@ -7,10 +7,14 @@
 #   tests/unit/build_for_board.sh bthome     # only the named ones
 #
 # The tests are written for native_sim (Linux, CI). This is the way to run
-# them where native_sim is not available. Flash one hex file, then open the
-# J-Link RTT Viewer - the app waits for the viewer before it prints:
+# them where native_sim is not available. Flash and read the result with
 #
-#   nrfjprog --family NRF52 --program build_ut_hex/bthome.hex --sectorerase --verify --reset
+#   python tests/unit/run_on_board.py            # all tests
+#   python tests/unit/run_on_board.py bthome     # only the named ones
+#
+# The app waits for an RTT reader before it prints. Do not use the SEGGER
+# programs (RTT Viewer, JLinkRTTLogger) for that: they can mass-erase the
+# chip, see tools/jlink_rtt.py.
 #
 # Flashing a test replaces the firmware on the board (the name in the UICR
 # stays). Flash the firmware again afterwards.
@@ -41,6 +45,10 @@ for name in "${tests[@]}"; do
         -- "-DEXTRA_CONF_FILE=$repo/tests/unit/rtt.conf" > "build_ut_hex/$name.log" 2>&1
     code=$?
     if [ "$code" -eq 0 ] && cp build_ut/zephyr/zephyr.hex "build_ut_hex/$name.hex"; then
+        # Address of the RTT control block for run_on_board.py: without it the
+        # logger may pick the left-over block of the test flashed before.
+        sed -n 's/^ *\(0x[0-9a-fA-F]*\) *_SEGGER_RTT *$/\1/p' build_ut/zephyr/zephyr.map \
+            | head -n 1 > "build_ut_hex/$name.rtt_addr"
         warnings="$(grep -ci "warning" "build_ut_hex/$name.log")"
         echo "    ok (exit 0, $warnings line(s) with 'warning'), build_ut_hex/$name.hex"
     else

@@ -78,7 +78,9 @@ Firmware-Version (Major, Minor, Patch), Byte 4 bis 7 Zahl der verworfenen Notifi
 - **Sensor-Config** (`cfg_write`): Der Write wird mit dem bisherigen Stand zusammengeführt (nicht geschriebene Bytes
   behalten den alten Wert, wie in v1) und vom Sensor-Modul geprüft. Ein Offset über 20 Byte gibt
   `BT_ATT_ERR_INVALID_OFFSET`, ein ungültiger Wert `BT_ATT_ERR_VALUE_NOT_ALLOWED`.
-- **Run-Control** (`cddf0004`): phyphox schreibt den Typ und zwei Zeitstempel. Nur das erste Byte zählt.
+- **Run-Control** (`cddf0004`): phyphox schreibt 17 Byte: den Typ, die Messzeit und die Systemzeit (beide int64 in ms, big endian).
+  Der Befehl ist das erste Byte. Aus der Systemzeit nimmt die Firmware die Echtzeit für den Datalogger, die Messzeit wird ignoriert
+  ([Datalogger, Zeit](datalog.md#zeit)). Das Layout ist mit der phyphox-App noch nicht geprüft. Ein Schreibzugriff von nur einem Byte funktioniert weiter und trägt keine Zeit.
 - **Datalog-Config** (`cddf1011`): 4-Byte-Befehl (Befehl, Maske, Parameter als uint16). Fehlende Bytes behalten den Wert des
   vorherigen Writes. Der Befehl wird beim Schreiben von Byte 0 ausgeführt.
 
@@ -185,8 +187,11 @@ Der Name hat die Form `phyphox:mini <Suffix>` (höchstens 8 Zeichen Suffix, **oh
 
 1. **Eigener Name** aus dem Settings-Schlüssel `ble/name`, gesetzt über Befehl `0x02` oder `0x03`. Nur druckbare ASCII-Zeichen sind erlaubt.
 2. **Eigener Name aus v1** im UICR-Register `0x10001084` (vier Zeichen), solange v2 keinen eigenen Namen gespeichert hat.
-3. **Seriennummer** aus dem UICR-Register `0x10001080`: ein Buchstabe (Bits 16 bis 23) und eine Nummer (untere 16 Bit),
-   formatiert als Buchstabe plus zweistellige Nummer, zum Beispiel `A19`. Ist das Register nie beschrieben worden, heißt das Gerät `#00`.
+3. **Seriennummer** aus dem UICR-Register `0x10001080`: ein Buchstabe (Bits 16 bis 23), eine Nummer (untere 16 Bit)
+   und optional ein vorangestellter erster Buchstabe (Bits 24 bis 31), formatiert als ein oder zwei Buchstaben plus
+   zweistellige Nummer, zum Beispiel `A19` (`0x00410013`) oder `AB19` (`0x41420013`). Ist Byte 3 `0x00` oder kein
+   druckbares Zeichen – so bei allen älteren Boards –, gilt das Format mit einem Buchstaben. Ist das Register nie
+   beschrieben worden, heißt das Gerät `#00`.
 
 Der neue Name gilt im GAP-Gerätenamen sofort, im Advertising ab dem nächsten Start des Advertisings.
 

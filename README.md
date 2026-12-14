@@ -31,7 +31,7 @@ The machine-readable description of the BLE interface is
 | STCC4 | CO₂ | [STCC4](https://sensirion.com/resource/datasheet/STCC4) |
 | AT25FF161A | 2 MB SPI flash: data logger + firmware update slot | |
 
-The device advertises as `phyphox:mini <letter><2-digit number>`, e.g. `phyphox:mini A19`.
+The device advertises as `phyphox:mini <1-2 letters><2-digit number>`, e.g. `phyphox:mini A19` or `phyphox:mini AB19`.
 The number is printed on the device.
 
 ## Quick start: getting data

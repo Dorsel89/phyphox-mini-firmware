@@ -22,6 +22,9 @@ LOG_MODULE_REGISTER(ble, CONFIG_PHYFOB_BLE_LOG_LEVEL);
 static struct k_spinlock conn_lock;
 static struct bt_conn *current_conn;
 static struct conn_state_msg link;
+/* A connection (or an attempt) has ended and "not connected" still has to be
+ * published, see recycled(). */
+static bool link_down_pending;
 
 struct bt_conn *ble_conn_ref(void)
 {
@@ -49,6 +52,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
 	if (err != 0) {
 		/* No connection. recycled() follows and restarts advertising. */
 		LOG_WRN("connection failed (0x%02x)", err);
+		link_down_pending = true;
 		return;
 	}
 
@@ -85,14 +89,22 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 		bt_conn_unref(old);
 	}
 	link = (struct conn_state_msg){.connected = false};
+	link_down_pending = true;
 	LOG_INF("disconnected (0x%02x)", reason);
 	/* Not published yet: advertising can only be restarted once the
 	 * connection object is free again, which recycled() reports. */
 }
 
+/* Called whenever the stack frees a connection object. That also happens
+ * when connectable advertising is stopped (it holds an object for the
+ * connection to come), so only react after a connection has really ended.
+ * Publishing on every call made the state machine restart advertising, which
+ * stops it first, which ends up here again: an endless loop without a single
+ * advertising packet (seen on the board, 10 s after a disconnect). */
 static void recycled(void)
 {
-	if (!link.connected) {
+	if (link_down_pending) {
+		link_down_pending = false;
 		publish_link();
 	}
 }
