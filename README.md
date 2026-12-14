@@ -294,6 +294,9 @@ update** and the device reset. A plain `smpmgr upgrade` with default settings do
 it, so the device stays on the old firmware. From 1.1.2 on, the new firmware confirms itself
 once it is running. The current version is in [`VERSION`](VERSION).
 
+**Step-by-step guide with the smartphone app nRF Connect (German, with screenshots):**
+[`docs/firmware-update-nrfconnect.md`](docs/firmware-update-nrfconnect.md)
+
 ## Current consumption
 
 | component | datasheet |
