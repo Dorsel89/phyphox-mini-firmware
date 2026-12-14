@@ -14,9 +14,51 @@ static int16_t data_raw_angular_rate[3];
 static uint8_t whoamI, rst;
 stmdev_ctx_t dev_ctx;
 
+static void send_data_lsm(struct k_work *work);
+static void adjust_lsm_configuration(struct k_work *work);
+static uint8_t enable_lsm(uint8_t en);
+static int32_t platform_write(void *handle, uint8_t reg, const uint8_t *bufp,
+                              uint16_t len);
+static int32_t platform_read(void *handle, uint8_t reg, uint8_t *bufp,
+                             uint16_t len);
+static void platform_delay(uint32_t ms);
+
+/* Defined statically (not in the header, not with k_work_init) so there is
+ * exactly one instance, ready before the first BLE callback can submit it. */
+static K_WORK_DEFINE(work_lsm, send_data_lsm);
+static K_WORK_DEFINE(config_work_lsm, adjust_lsm_configuration);
+
+/* The configuration the sensor actually runs with. lsm_data.config is the
+ * GATT value: the BT RX thread overwrites it at any time, before the new
+ * settings are applied. Readout and unit conversion therefore use this copy,
+ * which only adjust_lsm_configuration() (workqueue) updates. Otherwise a
+ * sample taken in the old range was converted with the new one. */
+static uint8_t lsm_cfg[7]; //enable, rate, range acc, range gyr, format, eventsize, average
+static uint8_t *const lsm_en = &lsm_cfg[0];
+static uint8_t *const lsm_rate = &lsm_cfg[1];
+static uint8_t *const lsm_range_acc = &lsm_cfg[2];
+static uint8_t *const lsm_range_gyr = &lsm_cfg[3];
+static uint8_t *const lsm_format = &lsm_cfg[4];
+static uint8_t *const lsm_event_size = &lsm_cfg[5];
+
+/* Data-ready interrupts to ignore after the sensor was switched on. The
+ * first one can still carry the output register from before (old range) or
+ * a value that has not settled yet - seen as a full-scale first sample
+ * after a settings change. A data-ready already queued before the change
+ * also uses up one of them. Workqueue only. */
+#define LSM_DISCARD_AFTER_ENABLE 2
+static uint8_t lsm_discard;
+
+/* Shared with the ISR (timestamp) and the BT RX thread (restart). */
+static struct k_spinlock lsm_lock;
+static int64_t lsm_start_ticks;
+static bool lsm_restart_pending;
+
 static void lsmDataReady(const struct device *dev, struct gpio_callback *cb,uint32_t pins)
 {
+    k_spinlock_key_t key = k_spin_lock(&lsm_lock);
     lsm_data.timestamp = k_uptime_ticks();
+    k_spin_unlock(&lsm_lock, key);
 	k_work_submit(&work_lsm);
 }
 
@@ -24,10 +66,45 @@ uint8_t get_bit(uint8_t value, uint8_t n) {
     return (value >> n) & 1;
 }
 
-extern void adjust_lsm_configuration(struct k_work *work){
-    //enable, rate, range acc, range gyr, format, eventsize, average
-    enable_lsm(false);
-    pm_device_action_run(spispec.bus, PM_DEVICE_ACTION_RESUME);
+void lsm_config_changed(void){
+    k_work_submit(&config_work_lsm);
+}
+
+void lsm_request_off(void){
+    lsm_data.config[0] = 0;
+    k_work_submit(&config_work_lsm);
+}
+
+/* Called from the run-control handler (BT RX thread). Resetting
+ * event_number there directly raced with send_data_lsm(): blocked in an SPI
+ * read, it incremented the counter again after the reset, so index 0 kept a
+ * sample (value and timestamp) from before the start and was sent first. */
+void lsm_restart(int64_t start_ticks){
+    k_spinlock_key_t key = k_spin_lock(&lsm_lock);
+    lsm_start_ticks = start_ticks;
+    lsm_restart_pending = true;
+    k_spin_unlock(&lsm_lock, key);
+}
+
+/* Runs in the system workqueue, like send_data_lsm(), so the readout never
+ * sees a half-applied configuration. */
+static void adjust_lsm_configuration(struct k_work *work){
+    enable_lsm(0);
+
+    memcpy(lsm_cfg, lsm_data.config, sizeof(lsm_cfg));
+    if(*lsm_format != FORMAT_INT16){
+        *lsm_format = FORMAT_FLOAT;
+    }
+    /* event_size sizes the packet buffers: 0 or too large overran
+     * data_float_format (stack) or acc_array/gyr_array. */
+    uint8_t max_size = (*lsm_format == FORMAT_INT16) ? LSM_INT16_MAX_EVENT_SIZE
+                                                     : LSM_FLOAT_MAX_EVENT_SIZE;
+    if(*lsm_event_size < 1){
+        *lsm_event_size = 1;
+    }else if(*lsm_event_size > max_size){
+        *lsm_event_size = max_size;
+    }
+
     if(DEBUG){printk("new config:\n\r");};
     if(DEBUG){printk("0 enable: %i\n\r",*lsm_en);};
     if(DEBUG){printk("1 rate: %i\n\r", *lsm_rate);};
@@ -35,20 +112,18 @@ extern void adjust_lsm_configuration(struct k_work *work){
     if(DEBUG){printk("3 range gyr: %i\n\r",*lsm_range_gyr);};
     if(DEBUG){printk("4 format: %i\n\r",*lsm_format);};
     if(DEBUG){printk("5 event size: %i\n\r",*lsm_event_size);};
-    
-    lsm_data.event_number = 0;
-    k_sleep(K_MSEC(100));
 
-    //set ranges
+    lsm_data.event_size = *lsm_event_size;
+    lsm_data.event_number = 0;
+    if(!*lsm_en){
+        return; /* enable_lsm(0) already suspended the bus */
+    }
+
+    pm_device_action_run(spispec.bus, PM_DEVICE_ACTION_RESUME);
     lsm6dsr_xl_full_scale_set(&dev_ctx, *lsm_range_acc);
     lsm6dsr_gy_full_scale_set(&dev_ctx, *lsm_range_gyr);
-    
-    //set eventsize
-    lsm_data.event_size = *lsm_event_size;
-    
-    //enable and rates
+    lsm_discard = LSM_DISCARD_AFTER_ENABLE;
     enable_lsm(*lsm_en);
-    
 }
 
 float get_gyr_si(int16_t lsb){
@@ -83,15 +158,35 @@ float get_acc_si(int16_t lsb){
     }
     return 0.0f;
 }
-extern void send_data_lsm(struct k_work *work){
-       
+static void send_data_lsm(struct k_work *work){
+    k_spinlock_key_t key = k_spin_lock(&lsm_lock);
+    int64_t sample_ticks = lsm_data.timestamp;
+    int64_t start_ticks = lsm_start_ticks;
+    bool restart = lsm_restart_pending;
+    lsm_restart_pending = false;
+    k_spin_unlock(&lsm_lock, key);
+
+    if(restart){
+        lsm_data.event_number = 0;
+    }
+    if(lsm_discard){
+        lsm_discard--;
+        return;
+    }
+    if(sample_ticks < start_ticks){
+        return; /* taken before the measurement started */
+    }
+    /* same as run_time(), with the start copied together with the restart
+     * flag above */
+    float t = (float)((double)(sample_ticks - start_ticks)/RUN_TICKS_PER_SEC);
+
     if(get_bit(*lsm_en,ACC_BIT)){
         memset(data_raw_acceleration, 0x00, 3 * sizeof(int16_t));
         lsm6dsr_acceleration_raw_get(&dev_ctx, data_raw_acceleration);
         memcpy(&lsm_data.acc_array[lsm_data.event_number*3+0+2],&data_raw_acceleration[0],2*3);
         
         if(lsm_data.event_number==0 || *lsm_format == FORMAT_FLOAT){
-            lsm_data.acc_time[lsm_data.event_number]=(lsm_data.timestamp/32768.0)-global_timestamp;
+            lsm_data.acc_time[lsm_data.event_number]=t;
         }
     }
     if(get_bit(*lsm_en,GYR_BIT)){
@@ -100,29 +195,31 @@ extern void send_data_lsm(struct k_work *work){
         memcpy(&lsm_data.gyr_array[lsm_data.event_number*3+0+2],&data_raw_angular_rate[0],2*3);
         
         if(lsm_data.event_number==0 || *lsm_format == FORMAT_FLOAT){
-            lsm_data.gyr_time[lsm_data.event_number]=(lsm_data.timestamp/32768.0)-global_timestamp;
+            lsm_data.gyr_time[lsm_data.event_number]=t;
         }
     }    
     lsm_data.event_number++;
+    if(lsm_data.event_number < lsm_data.event_size){
+        return;
+    }
+    /* Always start a new packet here, whatever the format and enable bits:
+     * the counter must never run past the buffers. */
+    lsm_data.event_number = 0;
 
-    uint8_t reset = 0;
     //ACCELEROMETER
     if(get_bit(*lsm_en,ACC_BIT)){
-        //FORMAT INT16
-        if(lsm_data.event_number == lsm_data.event_size && *lsm_format == FORMAT_INT16){
+        if(*lsm_format == FORMAT_INT16){
             memcpy(&lsm_data.acc_array[0],&lsm_data.acc_time[0],4);
-            reset+=1;
             send_data(SENSOR_LSM6DSR_ACC_ID, &lsm_data.acc_array[0], lsm_data.event_size*6+4);           
-        }else if(lsm_data.event_number == lsm_data.event_size && *lsm_format == FORMAT_FLOAT){
-            float data_float_format[15*4];
-            for(int i = 0; i<lsm_data.event_number;i++){
+        }else{
+            float data_float_format[LSM_FLOAT_MAX_EVENT_SIZE*4];
+            for(int i = 0; i<lsm_data.event_size;i++){
                 data_float_format[i*4] = lsm_data.acc_time[i];
                 
                 data_float_format[i*4+1] = get_acc_si(lsm_data.acc_array[i*3+0+2]);
                 data_float_format[i*4+2] = get_acc_si(lsm_data.acc_array[i*3+1+2]);
                 data_float_format[i*4+3] = get_acc_si(lsm_data.acc_array[i*3+2+2]);
             }
-            reset+=1;
             /* event_size*16, not a fixed 240: a constant length made every
              * packet look like 15 samples, so anything the loop had not
              * filled was decoded by the client as real measurements. */
@@ -130,35 +227,23 @@ extern void send_data_lsm(struct k_work *work){
         }
     }
     if(get_bit(*lsm_en,GYR_BIT)){
-        //FORMAT INT16
-        if(lsm_data.event_number == lsm_data.event_size && *lsm_format == FORMAT_INT16){
+        if(*lsm_format == FORMAT_INT16){
             memcpy(&lsm_data.gyr_array[0],&lsm_data.gyr_time[0],4);
-            reset+=1;
             send_data(SENSOR_LSM6DSR_GYR_ID, &lsm_data.gyr_array[0], lsm_data.event_size*6+4);           
-
-        }else if(lsm_data.event_number == lsm_data.event_size && *lsm_format == FORMAT_FLOAT){
-            float data_float_format[15*4];
-            for(int i = 0; i<lsm_data.event_number;i++){
+        }else{
+            float data_float_format[LSM_FLOAT_MAX_EVENT_SIZE*4];
+            for(int i = 0; i<lsm_data.event_size;i++){
                 data_float_format[i*4] = lsm_data.gyr_time[i];                
                 data_float_format[i*4+1] = get_gyr_si(lsm_data.gyr_array[i*3+0+2]);
                 data_float_format[i*4+2] = get_gyr_si(lsm_data.gyr_array[i*3+1+2]);
                 data_float_format[i*4+3] = get_gyr_si(lsm_data.gyr_array[i*3+2+2]);
             }
-            reset+=1;
-            /* event_size*16, not a fixed 240: a constant length made every
-             * packet look like 15 samples, so anything the loop had not
-             * filled was decoded by the client as real measurements. */
             send_data(SENSOR_LSM6DSR_GYR_ID, &data_float_format[0], lsm_data.event_size*16);           
         }
-    }
-    if(reset){
-        lsm_data.event_number=0;
     }
 }
 
 int8_t configure_int(){
-    k_work_init(&work_lsm, send_data_lsm);
-    k_work_init(&config_work_lsm, adjust_lsm_configuration);
     uint8_t lsmResult;
     lsmResult = gpio_pin_configure_dt(&lsmInt, GPIO_INPUT);
     if (lsmResult != 0) {
@@ -260,7 +345,7 @@ static void route_drdy(uint8_t en){
     lsm6dsr_pin_int1_route_set(&dev_ctx, &route);
 }
 
-uint8_t enable_lsm(uint8_t en){
+static uint8_t enable_lsm(uint8_t en){
     pm_device_action_run(spispec.bus, PM_DEVICE_ACTION_RESUME);
     if(en == 0){
         lsm6dsr_xl_data_rate_set(&dev_ctx, LSM6DSR_XL_ODR_OFF);
@@ -293,14 +378,7 @@ int8_t init_lsm(){
     //dev_ctx.handle = &SENSOR_BUS; //needed?
 
     lsm_data.event_number = 0;
-    lsm_data.event_size = 40;
-
-    lsm_en = &lsm_data.config[0];
-    lsm_rate = &lsm_data.config[1];
-    lsm_range_acc = &lsm_data.config[2];
-    lsm_range_gyr = &lsm_data.config[3];
-    lsm_format = &lsm_data.config[4];    
-    lsm_event_size = &lsm_data.config[5];
+    lsm_data.event_size = LSM_FLOAT_MAX_EVENT_SIZE;
 
 
     lsm6dsr_device_id_get(&dev_ctx, &whoamI);

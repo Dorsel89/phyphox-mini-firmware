@@ -34,8 +34,6 @@ static struct bt_le_conn_param custom_param;
 
 DATALOGGING LOG;
 
-volatile float global_timestamp = NAN;
-
 static const struct bt_le_adv_param adv_param_normal = {
 	.options = BT_LE_ADV_OPT_CONNECTABLE | BT_LE_ADV_OPT_USE_NAME | BT_LE_ADV_OPT_FORCE_NAME_IN_AD,
 	.interval_min = 3200,
@@ -225,7 +223,7 @@ static ssize_t config_submits(struct bt_conn *conn, const struct bt_gatt_attr *a
 		submit_config_hdc();
 	}
 	if(attr->uuid == &lsm_cnfg.uuid){
-		adjust_lsm_configuration(NULL);
+		lsm_config_changed();
 	}
 	if(attr->uuid == &stcc4_cnfg.uuid){
 		submit_config_stcc4();
@@ -553,13 +551,18 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	printk("Disconnected (reason 0x%02x)\n\r", reason);
 
 	logging.enable = true;
-	enable_lsm(false);
+	lsm_request_off();
 	sleep_bmp(true);
 	sleep_stcc4(true);
 	sleep_hdc(true);
 
 	BLE_PARAMETER_UPDATED = false;
 	RESETTED = true;
+	/* Close the gate too. A run that ended without "clear" (0x02) - the app
+	 * just disconnected, or paused first - left it open: in the next
+	 * connection the sensors sent as soon as they were configured, still
+	 * relative to the old start (first sample at e.g. t = 65 s). */
+	event_data.RUNNING = false;
 }
 static void le_param_updated(struct bt_conn *conn, uint16_t interval,
 			     uint16_t latency, uint16_t timeout){

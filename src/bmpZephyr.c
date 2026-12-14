@@ -282,7 +282,7 @@ extern void send_data_bmp(struct k_work *work){
 
         bmp_data.array[0+bmp_data.current_event*3]=bmp_data.pressure;
         bmp_data.array[1+bmp_data.current_event*3]=bmp_data.temperature;
-        bmp_data.array[2+bmp_data.current_event*3]=(sample_ticks/32768.0)-global_timestamp;
+        bmp_data.array[2+bmp_data.current_event*3]=run_time(sample_ticks);
 
         bmp_data.current_event++;
         if(bmp_data.current_event == bmp_data.max_events){
@@ -401,7 +401,7 @@ void submit_config_bmp(){
         uint16_t full_packages = datasize/176;
         uint16_t rest_data = datasize%176;
         printk("full_packages: %i rest: %i\r\n",full_packages,rest_data);
-        float time_delta = -1*(global_timestamp-LOG.logging_start);
+        float time_delta = (float)(LOG.logging_start - (double)run_start_ticks()/RUN_TICKS_PER_SEC);
         printk("time_delta: %f\r\n",time_delta);
         uint8_t package_buffer[180];
         for(uint16_t data_package =0; data_package<full_packages;data_package++){

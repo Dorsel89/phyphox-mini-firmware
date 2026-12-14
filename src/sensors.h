@@ -102,7 +102,15 @@ extern LOGGING logging;
 extern STCC4 stcc4_data;
 
 extern PHYPHOX_EVENT event_data;
-extern volatile float global_timestamp;
+
+/* Time base of the phyphox measurement, set by run-control 0x01 (event.c).
+ * It used to be a float in seconds of uptime (global_timestamp): its
+ * resolution drops with the uptime (a few ms after a day, ~0.1 s after a
+ * month), which shifted every timestamp. Kept in ticks now, exact. */
+#define RUN_TICKS_PER_SEC 32768
+extern int64_t run_start_ticks(void);
+/* seconds from the start of the measurement to `ticks` (k_uptime_ticks()) */
+extern float run_time(int64_t ticks);
 
 
 typedef struct {

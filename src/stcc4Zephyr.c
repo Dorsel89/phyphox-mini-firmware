@@ -197,6 +197,6 @@ void send_data_stcc4(struct k_work *work)
 
 void stcc4_data_ready()
 {
-    stcc4_data.array[1]=(k_uptime_ticks()/32768.0)-global_timestamp;
+    stcc4_data.array[1]=run_time(k_uptime_ticks());
 	k_work_submit(&work_stcc4);
 }

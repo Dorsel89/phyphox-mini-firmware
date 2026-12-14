@@ -149,7 +149,12 @@ The other samples follow at intervals of 1/rate. Conversion of the raw values:
 | byte 5 | samples per notification: **max. 15 in float format, max. 40 in int16 format** |
 
 Notes:
-- **Byte 5 is not range-checked by the firmware.** Larger values overrun the send buffer.
+- From firmware 1.1.4 on, byte 5 is limited to 1–15 (float) or 1–40 (int16). **Up to 1.1.3 it is
+  not range-checked**: 0 or larger values overrun the send buffer.
+- Up to firmware 1.1.3, the first acceleration sample after writing this configuration is often
+  invalid, up to full scale (e.g. 156.85 m/s² at 16 g): the sensor has not settled yet after
+  switching on. From 1.1.4 on, the firmware drops the first two samples. With older firmware,
+  discard the first sample after every configuration change.
 - The actual sampling rate is about 6 % above the nominal rate. Compute frequencies from the timestamps.
 - Acceleration in float format is correct in all ranges only from firmware 1.1.1 on (before,
   2/4/8 g were too large by a factor of 9.81). Gyroscope only (byte 0 = `0x02`) delivers data from 1.1.1 on.
@@ -204,7 +209,17 @@ interval, then applies the correction. If the sensor reads too low, the value st
 | `0x02` clear | stops notifications and allows the next start |
 | `0x00` pause | no effect |
 
-When the connection drops, all sensors are switched off.
+When the connection drops, all sensors are switched off and, from firmware 1.1.4 on,
+notifications stop until the next `0x01`.
+
+Up to firmware 1.1.3:
+- A session that ended without `0x02` (the app just disconnected, or paused first) left
+  notifications enabled. In the next connection the sensors sent as soon as they were
+  configured, before `0x01`, with timestamps relative to the *old* start (e.g. t = 65 s).
+  Send `0x02` before disconnecting, or ignore data that arrives before your `0x01`.
+- The time reference was stored as a float in seconds of uptime. Its resolution drops with the
+  uptime, so after days or weeks without a restart all timestamps carry an offset of a few ms
+  up to about 0.1 s. From 1.1.4 on the reference is exact.
 
 ## Data logger
 
@@ -270,7 +285,7 @@ burst the device name is missing from the advertising.
 - Advertising interval 2 s; for 10 s after a disconnect 50 ms, so it reconnects quickly.
 - Battery service `0x180F`: coin cell level in %.
 - Device information `0x180A`: manufacturer `phyphox:tools`, model `mini`,
-  firmware revision e.g. `1.1.3+0`.
+  firmware revision e.g. `1.1.4+0`.
 
 ## Firmware update (FOTA)
 

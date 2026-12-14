@@ -341,8 +341,9 @@ sensors:
             A latency/throughput knob only: larger packets mean fewer BLE
             events but coarser time granularity. Decoding never depends on it -
             in both formats the frame count follows from the notification
-            length (conventions.framing). The firmware does not range-check
-            this field in either format: a larger value overruns its packet
+            length (conventions.framing). From firmware 1.1.4 on the firmware
+            clamps this field to 1..max of the chosen format. Up to 1.1.3 it
+            was not range-checked: 0 or a larger value overran the packet
             buffer, so clients and editors must offer only the range above.
 
   hdc1080:
@@ -642,7 +643,8 @@ workflows:
     pitfalls:
       - "Writing control.run = 0x01 before the sensor configs still works, but the time reference is then set before the sensors start."
       - "control.run = 0x01 is ignored unless the device is in the reset state; send 0x02 first when restarting within one connection."
-      - "On disconnect the firmware powers all sensors down and re-arms the reset state."
+      - "On disconnect the firmware powers all sensors down and re-arms the reset state. From 1.1.4 on it also closes the notification gate; up to 1.1.3 a session left without 0x02 kept it open, so in the next connection the sensors sent as soon as they were configured, timestamped relative to the old start (e.g. t = 65 s)."
+      - "Up to 1.1.3 the first accelerometer sample after an LSM6DSR config write was often invalid (sensor settling, raw values up to full scale, e.g. 156.85 m/s² at 16 g). From 1.1.4 on the firmware drops the first two samples after switching the sensor on."
 
   standalone_logging:
     description: Log without a phone present, then collect the data later.

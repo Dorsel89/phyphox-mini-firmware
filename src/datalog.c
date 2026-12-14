@@ -395,6 +395,10 @@ static void datalog_dump(uint16_t max_age_minutes)
     uint32_t sent = 0;
     bool aborted = false;
     int64_t started = k_uptime_get();
+    /* start of the measurement in whole seconds of uptime, the unit of
+     * the stored timestamps (integer division: exact, like the former
+     * (int32_t) cast of the float, but without its rounding) */
+    int32_t run_start_s = (int32_t)(run_start_ticks() / RUN_TICKS_PER_SEC);
 
     for (uint32_t i = 0; i < count; i++) {
         uint32_t slot = (start_slot + i) % total_slots;
@@ -404,8 +408,8 @@ static void datalog_dump(uint16_t max_age_minutes)
          * a boot, which is all that matters since the ring is erased on
          * every boot - see init_datalog()). Convert to "seconds since the
          * phyphox experiment was started" here, at dump time, matching how
-         * every other sensor stream in this project reports time - global_
-         * timestamp is only meaningful for the currently running session,
+         * every other sensor stream in this project reports time - the
+         * start (run_start_ticks) is only meaningful for the current session,
          * not while a record was written in the background. */
         uint32_t raw_ts;
         memcpy(&raw_ts, record, 4);
@@ -419,7 +423,7 @@ static void datalog_dump(uint16_t max_age_minutes)
          * while float32's 24-bit mantissa would start rounding whole
          * seconds once raw_ts exceeds ~194 days of uptime. int32 stays
          * exact up to ~68 years. */
-        int32_t rel_ts = (int32_t)raw_ts - (int32_t)global_timestamp;
+        int32_t rel_ts = (int32_t)raw_ts - run_start_s;
         memcpy(record, &rel_ts, 4);
 
         if (packet_pos + active_record_size > packet_max) {
