@@ -13,11 +13,13 @@
 #   src/lsm6dsr.c/.h     - LSM6DSR config parsing, packet layout
 #   src/hdc.c            - HDC1080 config parsing
 #   src/stcc4Zephyr.c/.h - STCC4 config parsing
-#   src/datalog.c/.h     - datalog commands, record layout
+#   src/datalog.c/.h     - datalog commands, state, ring buffer
+#   src/datalog_record.h - environment record format in flash
+#   src/motionlog_record.h - motion sector format in flash
 #   src/event.c          - run control
 #
 spec_version: 1
-firmware_version: "1.1.3"
+firmware_version: "1.2.0"
 
 device:
   product_name: "phyphox:mini"
@@ -133,11 +135,12 @@ sensors:
           values:
             - {value: 0x00, label: "off"}
             - {value: 0x01, label: "on"}
-            - {value: 0x03, label: "start internal logging", status: legacy}
-            - {value: 0x04, label: "dump internal log", status: legacy}
+            - {value: 0x03, label: "start internal logging", status: removed}
+            - {value: 0x04, label: "dump internal log", status: removed}
           notes: >
-            0x03/0x04 are the pre-datalog-module RAM logging path. New clients
-            should use the datalog control characteristic instead.
+            0x03/0x04 were the pre-datalog-module RAM logging path. Removed in
+            1.2.0 (its 12 KB buffer was needed for the motion logger); both now
+            leave the sensor off. Use the datalog control characteristic.
         - name: oversampling_p
           offset: 1
           type: uint8
@@ -472,21 +475,47 @@ control:
             implemented: true
             description: "Stops notifications and arms the next start."
           - {value: 0xFF, label: "sync", implemented: false}
+      - name: experiment_time
+        offset: 1
+        type: int64be
+        unit: ms
+        optional: true
+        description: "Sent by phyphox; not used by the firmware."
+      - name: system_time
+        offset: 9
+        type: int64be
+        unit: ms
+        optional: true
+        since: "1.2.0"
+        description: >
+          Unix time of the phone, sent by phyphox with every event (17-byte
+          form). The first valid one after a power-up dates the datalog
+          (wall-clock time of the logged data). Accepted range 2020-2100;
+          little endian is accepted as well. Shorter writes are fine.
 
   datalog:
     label: "Standalone data logging (device not connected)"
     description: >
-      Periodically samples the selected sensors into a 1 MB ring buffer in
-      external flash and, optionally, broadcasts the latest values as BTHome v2
-      advertisements. Settings survive a battery change.
+      Logs into a ring buffer in external flash (1 MB minus the 4 KB settings
+      sector) while no phone is connected. Two modes, only one at a time;
+      switching erases the log (since 1.2.0):
+      environment - every interval one reading of CO2 / temperature /
+      humidity / pressure, optionally broadcast as BTHome v2 advertisements;
+      motion (since 1.2.0) - acceleration and/or angular rate of the LSM6DSR at
+      12.5-208 Hz. A motion recording is armed by command 0x05 over a
+      connection, begins when the phone disconnects (after an optional start
+      delay) and ends when a phone connects again, after 30 minutes
+      (auto-stop) or with a reset. Settings survive a battery change; since
+      1.2.0 the log does too. When the ring is full the oldest data is
+      overwritten.
     data:
       characteristic: "cddf1010-30f7-4671-8b43-5e40ba53514a"
       properties: [read, notify]
       description: >
         Dump output. Records are packed back to back and split across
         notifications of at most 244 bytes; a record is never split across two
-        notifications. Record size depends on the sensor mask that was active
-        while logging.
+        notifications. Environment dump (command 0x02): record size depends on
+        the sensor mask. Motion dump (command 0x06): see motion_record.
       record:
         size_bytes: "4 + 4 * popcount(mask)"
         fields:
@@ -504,25 +533,54 @@ control:
           - {name: pressure,    type: float32le, unit: hPa,   present_if_mask_bit: 0x08, order: 4}
         notes: >
           Present fields follow the mask bit order above, immediately after the
-          timestamp. Absent sensors occupy no bytes.
+          timestamp. Absent sensors occupy no bytes. A value that could not be
+          measured is NaN (since 1.2.0).
+      motion_record:
+        since: "1.2.0"
+        size_bytes: "4 + 12 * popcount(sensors)"   # 28 with both sensors, 16 with one
+        fields:
+          - name: t
+            offset: 0
+            type: float32le
+            unit: s
+            role: timestamp
+            description: >
+              Seconds since the first sample of the recording that is still
+              stored (not relative to the experiment start: a float would lose
+              the resolution for a recording made a day earlier). The wall-clock
+              time of t = 0 is in the state read (utc_start).
+          - {name: acc_x, type: float32le, unit: "m/s²", present_if_sensor_bit: 0x01, order: 1}
+          - {name: acc_y, type: float32le, unit: "m/s²", present_if_sensor_bit: 0x01, order: 2}
+          - {name: acc_z, type: float32le, unit: "m/s²", present_if_sensor_bit: 0x01, order: 3}
+          - {name: gyr_x, type: float32le, unit: "°/s",  present_if_sensor_bit: 0x02, order: 4}
+          - {name: gyr_y, type: float32le, unit: "°/s",  present_if_sensor_bit: 0x02, order: 5}
+          - {name: gyr_z, type: float32le, unit: "°/s",  present_if_sensor_bit: 0x02, order: 6}
+        notes: >
+          The sample spacing is the measured period of the sensor, which is up
+          to ~8 % off the nominal rate (e.g. 218 Hz at "208 Hz"). A FIFO
+          overrun shows as a jump in t. Up to 8 samples per notification with
+          both sensors.
     config:
       characteristic: "cddf1011-30f7-4671-8b43-5e40ba53514a"
       properties: [read, write, notify]
       write:
         description: >
-          A command frame, written as a single 4-byte write (this is what
-          phyphox does). The firmware acts when byte 0 is written, so a client
-          that writes the bytes separately must write byte 0 last.
+          A command frame, written as a single write (4 bytes, 7 for 0x05; this
+          is what phyphox does). The firmware acts when byte 0 is written, so a
+          client that writes the bytes separately must write byte 0 last.
+          Commands are executed in the background in the order they arrive.
         fields:
           - name: command
             offset: 0
             type: uint8
             values:
-              - {value: 0x00, label: "stop"}
-              - {value: 0x01, label: "start"}
-              - {value: 0x02, label: "dump"}
+              - {value: 0x00, label: "stop", notes: "stops environment logging, or disarms / ends a motion recording"}
+              - {value: 0x01, label: "start environment logging", notes: "switches to environment mode; coming from motion mode erases the log"}
+              - {value: 0x02, label: "dump environment log", notes: "only in environment mode"}
               - {value: 0x03, label: "erase"}
               - {value: 0x04, label: "BTHome advertising"}
+              - {value: 0x05, label: "arm motion recording", since: "1.2.0", notes: "7 bytes, see motion_start; switches to motion mode"}
+              - {value: 0x06, label: "dump motion recording", since: "1.2.0", notes: "only in motion mode; param = recording, 0 = newest"}
           - name: mask
             offset: 1
             type: uint8
@@ -546,28 +604,92 @@ control:
                      notes: "0 = send the whole log"}
               0x03: {label: "unused"}
               0x04: {label: "BTHome enable", notes: "0 = off, anything else = on"}
+              0x06: {label: "recording", notes: "0 = newest, 1 = the one before, ..."}
+        motion_start:
+          since: "1.2.0"
+          description: >
+            Command 0x05 (7 bytes). Only accepted over a connection (the only
+            way to write it); arms exactly one recording, which begins with the
+            next disconnect. Invalid values are ignored. Other sensors, rate or
+            ranges than the stored motion settings - or coming from environment
+            mode - erase the log first.
+          fields:
+            - name: sensors
+              offset: 1
+              type: uint8
+              kind: bitmask
+              bits:
+                - {bit: 0, mask: 0x01, label: "acceleration"}
+                - {bit: 1, mask: 0x02, label: "angular rate"}
+              notes: "0 is rejected"
+            - {name: start_delay, offset: 2, type: uint16le, unit: s,
+               description: "time between the disconnect and the first sample"}
+            - name: rate
+              offset: 4
+              type: uint8
+              description: "ODR code as in lsm6dsr.config, only 1-5"
+              values:
+                - {value: 0x01, label: "12.5 Hz"}
+                - {value: 0x02, label: "26 Hz"}
+                - {value: 0x03, label: "52 Hz"}
+                - {value: 0x04, label: "104 Hz"}
+                - {value: 0x05, label: "208 Hz"}
+            - {name: range_acc, offset: 5, type: uint8, description: "as lsm6dsr.config byte 2: 0 = 2 g, 2 = 4 g, 3 = 8 g, 1 = 16 g"}
+            - {name: range_gyr, offset: 6, type: uint8, description: "as lsm6dsr.config byte 3: 2 = 125, 0 = 250, 4 = 500, 8 = 1000, 12 = 2000 dps (4000 dps is rejected)"}
       read:
         description: >
           The configuration actually in effect, including settings restored
-          from flash after a battery change.
+          from flash after a battery change. 5 bytes up to 1.1.4, 33 bytes
+          since 1.2.0 (the first 5 unchanged).
         fields:
-          - {name: running,  offset: 0, type: uint8,    description: "1 = logging, 0 = stopped (matches the start/stop command value)"}
+          - {name: running,  offset: 0, type: uint8,    description: "1 = environment logging, 0 = stopped (matches the start/stop command value)"}
           - {name: mask,     offset: 1, type: uint8,    kind: bitmask}
           - {name: interval, offset: 2, type: uint16le, unit: s}
           - {name: bthome,   offset: 4, type: uint8,    description: "1 = BTHome advertising enabled"}
+          - {name: mode,     offset: 5, type: uint8, since: "1.2.0", values: {0: environment, 1: motion}}
+          - {name: motion_state, offset: 6, type: uint8, since: "1.2.0",
+             values: {0: idle, 1: "armed (begins at disconnect)", 2: "start delay running", 3: recording}}
+          - {name: end_reason, offset: 7, type: uint8, since: "1.2.0",
+             description: "how the last recording ended (since the last boot; after a reset only 3 is known)",
+             values: {0: "-", 1: "phone connected", 2: auto-stop, 3: reset, 4: stop command}}
+          - {name: sensors,   offset: 8,  type: uint8, since: "1.2.0", description: "motion settings, as written with 0x05"}
+          - {name: rate,      offset: 9,  type: uint8, since: "1.2.0"}
+          - {name: range_acc, offset: 10, type: uint8, since: "1.2.0"}
+          - {name: range_gyr, offset: 11, type: uint8, since: "1.2.0"}
+          - {name: start_delay, offset: 12, type: uint16le, unit: s, since: "1.2.0"}
+          - {name: samples,   offset: 14, type: uint32le, since: "1.2.0", description: "newest recording: samples stored (what dump 0x06 sends)"}
+          - {name: recordings, offset: 18, type: uint16le, since: "1.2.0", description: "recordings in the log"}
+          - {name: utc_start, offset: 20, type: uint32le, unit: "s (Unix time)", since: "1.2.0",
+             description: "newest recording: wall-clock time of t = 0; 0 = unknown (no phone event with system time in that power cycle)"}
+          - {name: duration, offset: 24, type: uint32le, unit: ms, since: "1.2.0", description: "newest recording"}
+          - name: flags
+            offset: 28
+            type: uint8
+            since: "1.2.0"
+            kind: bitmask
+            bits:
+              - {bit: 0, mask: 0x01, label: "beginning of the newest recording overwritten"}
+              - {bit: 1, mask: 0x02, label: "newest recording has gaps (FIFO overrun)"}
+          - {name: period, offset: 29, type: uint32le, unit: ns, since: "1.2.0", description: "measured sample period of the newest recording"}
     storage:
       backend: external SPI NOR flash
       partition: datalog
       size_bytes: 1048576
-      slot_size_bytes: 32
-      capacity_records: 32640   # 1 MB minus the 4 KB settings sector, 32-byte slots
+      sectors: 255   # 4 KB each; the last sector of the partition holds the settings
+      capacity:
+        environment_records: 103530   # 406 per sector
+        motion_samples_both_sensors: 85935   # 337 per sector; ~6.5 min at 218 Hz
+        motion_samples_one_sensor: 171870    # 674 per sector
       notes: >
-        The ring buffer is erased on every boot; only the settings survive.
-        When full, the oldest records are overwritten. A dump only runs while
-        control.run is started and datalog.data is subscribed; otherwise it is
-        aborted silently. Logging pauses while a phone is connected.
-        Timestamps stored in flash are seconds since boot and are converted to
-        experiment-relative time at dump time.
+        Since 1.2.0 the log survives resets and firmware updates (format of
+        datalog_record.h / motionlog_record.h); the 32-byte format of 1.1.x is
+        not read and simply overwritten. When full, the oldest data is
+        overwritten. A dump only runs while control.run is started and
+        datalog.data is subscribed; otherwise it is aborted. Logging pauses
+        while a phone is connected (a motion recording ends). Stored times are
+        on a logger clock that continues across resets; at dump time they are
+        converted to experiment-relative time (environment) or time since the
+        start of the recording (motion).
 
   device_settings:
     label: "Connection parameters and device name"
@@ -663,4 +785,26 @@ workflows:
     pitfalls:
       - "Read datalog.config first to learn the mask actually in use - it may have been restored from flash rather than set this session."
       - "Starting with a different mask erases the existing log."
+      - "Since 1.2.0: starting environment logging while the fob is in motion mode erases the motion recordings; command 0x02 sends nothing in motion mode."
+
+  motion_logging:
+    since: "1.2.0"
+    description: Record acceleration / angular rate without a phone, read it out later.
+    steps:
+      - {action: connect,    target: device}
+      - {action: write,      target: control.run, value: "0x01 (+ experiment time, system time)",
+         note: "phyphox sends the 17-byte form; it dates the recording"}
+      - {action: write,      target: datalog.config,
+         note: "one 7-byte write: 0x05, sensors, start delay (uint16le), rate, range acc, range gyro"}
+      - {action: disconnect, note: "the recording begins after the start delay"}
+      - {action: connect,    target: device, note: "ends the recording (at the latest auto-stop after 30 min)"}
+      - {action: read,       target: datalog.config, note: "samples, duration, utc_start of the newest recording"}
+      - {action: subscribe,  target: datalog.data}
+      - {action: write,      target: control.run, value: 0x01}
+      - {action: write,      target: datalog.config, note: "one 4-byte write: 0x06, 0x00, recording (uint16le, 0 = newest)"}
+      - {action: receive,    target: datalog.data, note: "parse with motion_record, size from the sensors read back"}
+    pitfalls:
+      - "Arm again for every recording: a connect ends it, and a reset neither continues nor restarts it."
+      - "The gyroscope settles for ~40 ms after switching on; the firmware drops the first 80 ms when it is recorded."
+      - "While a motion recording is armed or running the live LSM6DSR measurement of the next connection works as usual; the recording ends at the connect."
 

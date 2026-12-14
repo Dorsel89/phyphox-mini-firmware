@@ -4,6 +4,8 @@ Single place where UUIDs, config byte layouts and frame layouts live, so the
 individual test scripts stay readable and there is only one thing to update
 when the firmware changes. Mirrors phyfob-interface.yaml.
 """
+import struct
+import time
 
 
 def uuid(short):
@@ -138,6 +140,72 @@ def datalog_command(cmd, mask=0, param=0):
 
 def datalog_record_size(mask):
     return 4 + 4 * bin(mask & 0x0F).count("1")
+
+
+# --- motion datalog (firmware >= 1.2.0) -------------------------------------
+DL_MOTION_START, DL_MOTION_DUMP = 0x05, 0x06
+DL_MODE_ENV, DL_MODE_MOTION = 0, 1
+MOTION_ACC, MOTION_GYR = 0x01, 0x02
+# motion_state / end_reason in the state read
+MOTION_IDLE, MOTION_ARMED, MOTION_WAITING, MOTION_RECORDING = 0, 1, 2, 3
+END_NONE, END_CONNECT, END_AUTOSTOP, END_RESET, END_STOP = 0, 1, 2, 3, 4
+MOTION_SAMPLES_BOTH = 85935      # ring capacity, both sensors
+DATALOG_STATE_SIZE = 33          # 5 bytes up to 1.1.4
+
+
+def motion_start_command(sensors, delay_s=0, rate=0x05, range_acc=0x02, range_gyr=0x04):
+    """0x05: arm one recording, begins at the next disconnect (7 bytes)."""
+    return bytes([DL_MOTION_START, sensors, delay_s & 0xFF, (delay_s >> 8) & 0xFF,
+                  rate, range_acc, range_gyr])
+
+
+def motion_dump_command(recording=0):
+    """0x06: send recording n (0 = newest)."""
+    return bytes([DL_MOTION_DUMP, 0, recording & 0xFF, (recording >> 8) & 0xFF])
+
+
+def motion_record_size(sensors):
+    """float32 t, then x, y, z per sensor (acceleration first)."""
+    return 4 + 12 * bin(sensors & 0x03).count("1")
+
+
+def motion_record_fields(sensors):
+    names = ["t"]
+    if sensors & MOTION_ACC:
+        names += ["ax", "ay", "az"]
+    if sensors & MOTION_GYR:
+        names += ["gx", "gy", "gz"]
+    return names
+
+
+def parse_datalog_state(raw):
+    """Read of cddf1011. The motion part is None before firmware 1.2.0."""
+    if len(raw) < 5:
+        return None
+    s = {"running": raw[0], "mask": raw[1],
+         "interval_s": struct.unpack_from("<H", raw, 2)[0], "bthome": raw[4],
+         "motion": None}
+    if len(raw) >= DATALOG_STATE_SIZE:
+        s["motion"] = {
+            "mode": raw[5], "state": raw[6], "end_reason": raw[7],
+            "sensors": raw[8], "rate": raw[9], "range_acc": raw[10], "range_gyr": raw[11],
+            "delay_s": struct.unpack_from("<H", raw, 12)[0],
+            "samples": struct.unpack_from("<I", raw, 14)[0],
+            "recordings": struct.unpack_from("<H", raw, 18)[0],
+            "utc_start": struct.unpack_from("<I", raw, 20)[0],
+            "duration_ms": struct.unpack_from("<I", raw, 24)[0],
+            "flags": raw[28],
+            "period_ns": struct.unpack_from("<I", raw, 29)[0],
+        }
+    return s
+
+
+def run_event(kind, now_s=None):
+    """Run control in the 17-byte form phyphox sends: type, experiment time
+    and system time (Unix), both int64 ms big endian. The system time dates
+    the datalog (firmware >= 1.2.0); older firmware only looks at byte 0."""
+    now_ms = int((time.time() if now_s is None else now_s) * 1000)
+    return bytes([kind]) + struct.pack(">q", 0) + struct.pack(">q", now_ms)
 
 
 # --- live stream frame layouts ---------------------------------------------

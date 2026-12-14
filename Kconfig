@@ -11,6 +11,17 @@ config PHYFOB_DATALOG_TEST_FILL
 	  the readout of a full log on the bench (datalog_test.conf). Never
 	  enable it in a release build.
 
+config PHYFOB_MOTIONLOG_AUTOSTOP_MIN
+	int "Motion datalogger: end a recording after this many minutes"
+	default 30
+	range 1 1440
+	help
+	  A motion recording (acceleration / angular rate) begins when the
+	  phone disconnects and ends when one connects again - or, at the
+	  latest, this many minutes after it began, so a forgotten recording
+	  does not drain the coin cell. The data stays in the log. A short
+	  value is useful for tests only.
+
 endmenu
 
 source "Kconfig.zephyr"

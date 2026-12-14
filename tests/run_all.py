@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import make_report                                                 # noqa: E402
 import test_bmp581, test_datalog, test_device_info, test_hdc1080  # noqa: E402
-import test_lsm6dsr, test_stcc4                                    # noqa: E402
+import test_lsm6dsr, test_motionlog, test_stcc4                    # noqa: E402
 from bleak import BleakScanner                                     # noqa: E402
 from minitest import spec, store                                   # noqa: E402
 from minitest.ble import MiniDevice, add_common_arguments          # noqa: E402
@@ -52,6 +52,10 @@ TESTS = [
       "restore": True},
      {"interval": 1, "log_seconds": 45.0, "max_age": 0, "idle": 3.0,
       "restore": True}),
+    # firmware >= 1.2.0, skips itself on older boards
+    ("motionlog", test_motionlog.run,
+     {"log_seconds": 60.0, "rate": 5, "idle": 3.0, "restore": True},
+     {"log_seconds": 20.0, "rate": 5, "idle": 3.0, "restore": True}),
 ]
 
 # a device only counts as a phyphox:mini if it has these

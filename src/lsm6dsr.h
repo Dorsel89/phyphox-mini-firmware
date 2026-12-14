@@ -32,6 +32,21 @@ extern void lsm_request_off(void);
  * every sample taken before that moment */
 extern void lsm_restart(int64_t start_ticks);
 
+/* FIFO mode for the motion datalogger (datalog workqueue only). While it
+ * runs the live measurement is suspended; lsm_log_stop() applies the live
+ * configuration again. sensors: BIT(ACC_BIT) | BIT(GYR_BIT); odr: ODR code
+ * 1-5 (12.5-208 Hz); watermark in FIFO words. */
+#define LSM_FIFO_WORD_SIZE 7
+#define LSM_FIFO_TAG_GYRO  0x01
+#define LSM_FIFO_TAG_ACC   0x02
+extern int lsm_log_start(uint8_t sensors, uint8_t odr, uint8_t range_acc, uint8_t range_gyr,
+                         uint16_t watermark, int8_t *freq_fine);
+/* words in the FIFO, and whether samples were lost */
+extern int lsm_log_fifo_status(uint16_t *level, bool *overrun);
+/* count words of LSM_FIFO_WORD_SIZE bytes (tag, x, y, z) */
+extern int lsm_log_fifo_read(uint8_t *words, uint16_t count);
+extern void lsm_log_stop(void);
+
 #define LSM_INT DT_NODELABEL(button0)
 
 #endif

@@ -15,7 +15,6 @@
 #define SENSOR_STCC4_ID			5
 #define SENSOR_DATALOG_ID		6
 
-#define LOG_MULTIPLIER 70
 
 
 /**
@@ -113,21 +112,6 @@ extern int64_t run_start_ticks(void);
 extern float run_time(int64_t ticks);
 
 
-typedef struct {
-	int arraysize;
-	int current_event;
-	int max_events;
-	uint32_t logging_start;
-	uint8_t data[176*LOG_MULTIPLIER];
-	int write_to_position;
-	float average_sum;
-	uint16_t average_n;
-	float last_save;
-}DATALOGGING;
-
-
-
-extern DATALOGGING LOG;
 extern PHYFOB phyfob_config;
 extern DATALOG_CONFIG datalog_config;
 

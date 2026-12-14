@@ -1,5 +1,8 @@
 #include "lsm6dsr.h"
 #include "ble.h"
+#include "datalog.h"
+
+#include <zephyr/sys/atomic.h>
 
 static const struct gpio_dt_spec lsmInt = GPIO_DT_SPEC_GET_OR(LSM_INT, gpios,{0});
 static struct gpio_callback lsmInt_cb_data;
@@ -54,8 +57,21 @@ static struct k_spinlock lsm_lock;
 static int64_t lsm_start_ticks;
 static bool lsm_restart_pending;
 
+/* The sensor has two users: the live measurement (system workqueue) and the
+ * motion datalogger (its own workqueue, see datalog.c). The mutex keeps
+ * their SPI sequences apart. While lsm_log_active is set the datalogger owns
+ * the sensor: the live side leaves it alone, and lsm_log_stop() applies the
+ * live configuration again afterwards. */
+static K_MUTEX_DEFINE(lsm_mutex);
+static atomic_t lsm_log_active;
+
 static void lsmDataReady(const struct device *dev, struct gpio_callback *cb,uint32_t pins)
 {
+    if (atomic_get(&lsm_log_active)) {
+        /* FIFO watermark: the datalogger reads the FIFO */
+        datalog_lsm_irq(k_uptime_ticks());
+        return;
+    }
     k_spinlock_key_t key = k_spin_lock(&lsm_lock);
     lsm_data.timestamp = k_uptime_ticks();
     k_spin_unlock(&lsm_lock, key);
@@ -88,7 +104,7 @@ void lsm_restart(int64_t start_ticks){
 
 /* Runs in the system workqueue, like send_data_lsm(), so the readout never
  * sees a half-applied configuration. */
-static void adjust_lsm_configuration(struct k_work *work){
+static void adjust_lsm_configuration_locked(void){
     enable_lsm(0);
 
     memcpy(lsm_cfg, lsm_data.config, sizeof(lsm_cfg));
@@ -126,6 +142,16 @@ static void adjust_lsm_configuration(struct k_work *work){
     enable_lsm(*lsm_en);
 }
 
+static void adjust_lsm_configuration(struct k_work *work){
+    k_mutex_lock(&lsm_mutex, K_FOREVER);
+    /* while the datalogger records, the new settings wait in lsm_data.config
+     * until lsm_log_stop() */
+    if (!atomic_get(&lsm_log_active)) {
+        adjust_lsm_configuration_locked();
+    }
+    k_mutex_unlock(&lsm_mutex);
+}
+
 float get_gyr_si(int16_t lsb){
     if(*lsm_range_gyr == LSM6DSR_125dps){
         return lsm6dsr_from_fs125dps_to_mdps(lsb)/1000.0;
@@ -158,7 +184,17 @@ float get_acc_si(int16_t lsb){
     }
     return 0.0f;
 }
+static void send_data_lsm_locked(void);
+
 static void send_data_lsm(struct k_work *work){
+    k_mutex_lock(&lsm_mutex, K_FOREVER);
+    if (!atomic_get(&lsm_log_active)) {
+        send_data_lsm_locked();
+    }
+    k_mutex_unlock(&lsm_mutex);
+}
+
+static void send_data_lsm_locked(void){
     k_spinlock_key_t key = k_spin_lock(&lsm_lock);
     int64_t sample_ticks = lsm_data.timestamp;
     int64_t start_ticks = lsm_start_ticks;
@@ -418,4 +454,103 @@ int8_t init_lsm(){
     enable_lsm(0);
 
     return 0;
+}
+
+/* --- FIFO mode for the motion datalogger --------------------------------
+ *
+ * Called from the datalog workqueue only. The FIFO collects the samples in
+ * stream (continuous) mode; INT1 signals the watermark, see lsmDataReady(). */
+
+int lsm_log_start(uint8_t sensors, uint8_t odr, uint8_t range_acc, uint8_t range_gyr,
+                  uint16_t watermark, int8_t *freq_fine)
+{
+    lsm6dsr_pin_int1_route_t route;
+    uint8_t ff = 0;
+    bool acc = sensors & BIT(ACC_BIT);
+    bool gyr = sensors & BIT(GYR_BIT);
+
+    k_mutex_lock(&lsm_mutex, K_FOREVER);
+    atomic_set(&lsm_log_active, 1);
+    pm_device_action_run(spispec.bus, PM_DEVICE_ACTION_RESUME);
+
+    lsm6dsr_xl_data_rate_set(&dev_ctx, LSM6DSR_XL_ODR_OFF);
+    lsm6dsr_gy_data_rate_set(&dev_ctx, LSM6DSR_GY_ODR_OFF);
+    /* bypass mode empties the FIFO */
+    lsm6dsr_fifo_mode_set(&dev_ctx, LSM6DSR_BYPASS_MODE);
+
+    lsm6dsr_pin_int1_route_get(&dev_ctx, &route);
+    route.int1_ctrl.int1_drdy_xl = 0;
+    route.int1_ctrl.int1_drdy_g = 0;
+    route.int1_ctrl.int1_fifo_th = 1;
+    lsm6dsr_pin_int1_route_set(&dev_ctx, &route);
+
+    lsm6dsr_xl_full_scale_set(&dev_ctx, range_acc);
+    lsm6dsr_gy_full_scale_set(&dev_ctx, range_gyr);
+    lsm6dsr_fifo_watermark_set(&dev_ctx, watermark);
+    /* the batch rate codes 1-5 are the same as the ODR codes 1-5 */
+    lsm6dsr_fifo_xl_batch_set(&dev_ctx, acc ? odr : LSM6DSR_XL_NOT_BATCHED);
+    lsm6dsr_fifo_gy_batch_set(&dev_ctx, gyr ? odr : LSM6DSR_GY_NOT_BATCHED);
+    lsm6dsr_fifo_mode_set(&dev_ctx, LSM6DSR_STREAM_MODE);
+
+    lsm6dsr_odr_cal_reg_get(&dev_ctx, &ff);
+    /* 8-bit two's complement in the register */
+    *freq_fine = (int8_t)ff;
+
+    lsm6dsr_xl_data_rate_set(&dev_ctx, acc ? odr : LSM6DSR_XL_ODR_OFF);
+    lsm6dsr_gy_data_rate_set(&dev_ctx, gyr ? odr : LSM6DSR_GY_ODR_OFF);
+    k_mutex_unlock(&lsm_mutex);
+    return 0;
+}
+
+int lsm_log_fifo_status(uint16_t *level, bool *overrun)
+{
+    uint8_t s[2];
+    int32_t err;
+
+    k_mutex_lock(&lsm_mutex, K_FOREVER);
+    err = lsm6dsr_read_reg(&dev_ctx, LSM6DSR_FIFO_STATUS1, s, sizeof(s));
+    k_mutex_unlock(&lsm_mutex);
+    if (err) {
+        return -EIO;
+    }
+    *level = s[0] | ((s[1] & 0x03) << 8);
+    /* FIFO_OVR_IA (bit 6) or OVER_RUN_LATCHED (bit 3) */
+    *overrun = (s[1] & 0x48) != 0;
+    return 0;
+}
+
+int lsm_log_fifo_read(uint8_t *words, uint16_t count)
+{
+    int32_t err = 0;
+
+    k_mutex_lock(&lsm_mutex, K_FOREVER);
+    /* one word per transfer: tag + 6 data bytes */
+    for (uint16_t i = 0; i < count && err == 0; i++) {
+        err = lsm6dsr_read_reg(&dev_ctx, LSM6DSR_FIFO_DATA_OUT_TAG, &words[i * LSM_FIFO_WORD_SIZE],
+                               LSM_FIFO_WORD_SIZE);
+    }
+    k_mutex_unlock(&lsm_mutex);
+    return err ? -EIO : 0;
+}
+
+void lsm_log_stop(void)
+{
+    lsm6dsr_pin_int1_route_t route;
+
+    k_mutex_lock(&lsm_mutex, K_FOREVER);
+    pm_device_action_run(spispec.bus, PM_DEVICE_ACTION_RESUME);
+    lsm6dsr_xl_data_rate_set(&dev_ctx, LSM6DSR_XL_ODR_OFF);
+    lsm6dsr_gy_data_rate_set(&dev_ctx, LSM6DSR_GY_ODR_OFF);
+    lsm6dsr_fifo_xl_batch_set(&dev_ctx, LSM6DSR_XL_NOT_BATCHED);
+    lsm6dsr_fifo_gy_batch_set(&dev_ctx, LSM6DSR_GY_NOT_BATCHED);
+    lsm6dsr_fifo_mode_set(&dev_ctx, LSM6DSR_BYPASS_MODE);
+    lsm6dsr_pin_int1_route_get(&dev_ctx, &route);
+    route.int1_ctrl.int1_fifo_th = 0;
+    lsm6dsr_pin_int1_route_set(&dev_ctx, &route);
+    pm_device_action_run(spispec.bus, PM_DEVICE_ACTION_SUSPEND);
+    atomic_set(&lsm_log_active, 0);
+    k_mutex_unlock(&lsm_mutex);
+
+    /* whatever the app configured meanwhile (or "off" after a disconnect) */
+    k_work_submit(&config_work_lsm);
 }

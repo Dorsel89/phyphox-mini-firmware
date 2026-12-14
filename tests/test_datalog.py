@@ -164,9 +164,9 @@ async def run(dev, rep, args):
         rate = len(records) / write_returned if write_returned else 0
         rep.metric("datalog.dump_records_per_s", rate,
                    label="Abrufgeschwindigkeit")
-        rep.info("Abruf blockiert den Schreibvorgang",
-                 f"{write_returned:.2f}s fuer {len(packets)} Pakete. Die Firmware "
-                 f"sendet alles innerhalb des GATT-Writes, mit 100 ms Pause je Paket.")
+        rep.info("Dauer des Schreibvorgangs",
+                 f"{write_returned:.2f}s fuer {len(packets)} Pakete (bis 1.1.2 sendete die "
+                 f"Firmware alles innerhalb des GATT-Writes, seit 1.1.3 im Hintergrund)")
 
         # --------------------------------------------------------------
         if args.max_age:

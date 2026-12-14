@@ -27,7 +27,6 @@ extern uint8_t sleep_bmp(bool SLEEP);
 extern uint8_t bmp_loggingmode();
 extern void bmp_read_once(float *pressure, float *temperature);
 
-static void start_logging();
 
 // ----------------
 // Driver variables

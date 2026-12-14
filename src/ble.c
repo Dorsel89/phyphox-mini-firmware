@@ -32,7 +32,6 @@ static struct bt_gatt_attr *attr_lsm_gyr;
 
 static struct bt_le_conn_param custom_param;
 
-DATALOGGING LOG;
 
 static const struct bt_le_adv_param adv_param_normal = {
 	.options = BT_LE_ADV_OPT_CONNECTABLE | BT_LE_ADV_OPT_USE_NAME | BT_LE_ADV_OPT_FORCE_NAME_IN_AD,
@@ -229,6 +228,10 @@ static ssize_t config_submits(struct bt_conn *conn, const struct bt_gatt_attr *a
 		submit_config_stcc4();
 	}
 	if(attr->uuid == &event_uuid.uuid){
+		/* the 17-byte form carries the wall-clock time for the datalogger */
+		if (offset == 0) {
+			datalog_event_received(buf, len);
+		}
 		phyphox_event_received();
 	}
 	if(attr->uuid == &phyfob_cnfg.uuid){
@@ -247,30 +250,43 @@ static ssize_t config_submits(struct bt_conn *conn, const struct bt_gatt_attr *a
 		 * between (e.g. an unintended full dump before the real request
 		 * with the correct parameters lands). */
 		if (offset == 0) {
-			uint16_t param = datalog_config.config[2] | (datalog_config.config[3] << 8);
-			datalog_configure(datalog_config.config[0], datalog_config.config[1], param);
+			datalog_command(datalog_config.config, sizeof(datalog_config.config));
 		}
 	}
 	return len;
 };
 
-/* The datalog config characteristic is written as a command (cmd, mask,
- * param_lo, param_hi - see datalog_configure()), but reads back the
- * configuration actually in effect, so the app can show what a fob is
- * logging after it restored its settings from flash on a battery change:
- *   byte 0    : 1 while logging runs, 0 while stopped - that is exactly the
- *               DATALOG_CMD_START/DATALOG_CMD_STOP value which would
- *               recreate the current state
- *   byte 1    : sensor mask (DATALOG_SENSOR_*)
- *   bytes 2-3 : logging interval in seconds, little endian - the same
- *               offsets the interval is written at
- *   byte 4    : 1 if BTHome advertising is enabled
+/* The datalog config characteristic is written as a command (see
+ * datalog.h), but reads back the configuration actually in effect, so the
+ * app can show what a fob is logging after it restored its settings from
+ * flash on a battery change. Little endian:
+ *   byte 0     : 1 while environment logging runs, 0 while stopped - that is
+ *                exactly the DATALOG_CMD_START/DATALOG_CMD_STOP value which
+ *                would recreate the current state
+ *   byte 1     : sensor mask (DATALOG_SENSOR_*)
+ *   bytes 2-3  : logging interval in seconds - the same offsets the
+ *                interval is written at
+ *   byte 4     : 1 if BTHome advertising is enabled
+ * since 1.2.0 (motion logging):
+ *   byte 5     : mode, 0 environment, 1 motion
+ *   byte 6     : motion state, 0 idle, 1 armed, 2 start delay, 3 recording
+ *   byte 7     : how the last recording ended, 0 -, 1 connect, 2 auto-stop,
+ *                3 reset, 4 stop command
+ *   bytes 8-11 : sensors, rate code, range code acc, range code gyro
+ *   bytes 12-13: start delay in s
+ *   newest recording:
+ *   bytes 14-17: samples stored
+ *   bytes 18-19: number of recordings in the log
+ *   bytes 20-23: Unix time of its first stored sample, 0 = unknown
+ *   bytes 24-27: duration in ms
+ *   byte 28    : bit 0 its beginning is overwritten, bit 1 it has gaps
+ *   bytes 29-32: measured sample period in ns
  */
 static ssize_t read_datalog_config(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 				   void *buf, uint16_t len, uint16_t offset)
 {
 	struct datalog_state state;
-	uint8_t value[5];
+	uint8_t value[33];
 
 	datalog_get_state(&state);
 
@@ -278,6 +294,20 @@ static ssize_t read_datalog_config(struct bt_conn *conn, const struct bt_gatt_at
 	value[1] = state.mask;
 	sys_put_le16(state.interval_s, &value[2]);
 	value[4] = state.bthome ? 1 : 0;
+	value[5] = state.mode;
+	value[6] = state.motion_state;
+	value[7] = state.end_reason;
+	value[8] = state.sensors;
+	value[9] = state.odr;
+	value[10] = state.range_acc;
+	value[11] = state.range_gyr;
+	sys_put_le16(state.delay_s, &value[12]);
+	sys_put_le32(state.samples, &value[14]);
+	sys_put_le16(state.recordings, &value[18]);
+	sys_put_le32(state.utc_start, &value[20]);
+	sys_put_le32(state.duration_ms, &value[24]);
+	value[28] = state.flags;
+	sys_put_le32(state.period_ns, &value[29]);
 
 	printk("ble: datalog_cnfg read, running=%u mask=0x%02x interval=%us bthome=%u\r\n",
 	       value[0], value[1], state.interval_s, value[4]);
@@ -538,6 +568,8 @@ static void connected(struct bt_conn *conn, uint8_t err)
 
 	adv_connected = true;
 	apply_advertising(ADV_OFF);
+	/* ends a motion recording */
+	datalog_conn_changed(true);
 
 	update_phy(conn);
 	printk("Connected\n\r");
@@ -552,6 +584,8 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 
 	logging.enable = true;
 	lsm_request_off();
+	/* an armed motion recording begins (it takes the LSM6DSR over) */
+	datalog_conn_changed(false);
 	sleep_bmp(true);
 	sleep_stcc4(true);
 	sleep_hdc(true);
@@ -611,11 +645,6 @@ void init_ble(){
 	bt_enable(NULL);
 	bt_ready();
 	bt_conn_cb_register(&conn_callbacks);
-	memset(LOG.data,NULL,176*LOG_MULTIPLIER);
-	LOG.write_to_position = 0;
-	LOG.average_sum = 0;
-	LOG.average_n= 0;
-	LOG.last_save =0;
 };
 
 extern void set_coincell_level(uint8_t val){

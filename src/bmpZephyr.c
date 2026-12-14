@@ -191,13 +191,6 @@ static int8_t get_sensor_data(const struct bmp5_osr_odr_press_config *osr_odr_pr
     return rslt;
 }
 
-static void start_logging(){
-    memset(LOG.data,NULL,176*LOG_MULTIPLIER);
-    LOG.write_to_position=0;
-    LOG.logging_start = k_uptime_ticks()/32768.0;
-    LOG.last_save=0;
-    bmp_data.logging = true;
-}
 /* Synchronous single-shot read for the datalog module: trigger a forced-
  * mode conversion and wait for the sensor's own DRDY interrupt instead of a
  * fixed guessed delay - this adapts automatically to whatever the actual
@@ -259,25 +252,6 @@ extern void send_data_bmp(struct k_work *work){
                bmp_data.pressure, bmp_data.temperature);
     }
 
-    if(bmp_data.logging){
-        float currentime = sample_ticks/32768.0;
-        printk("currently in logging mode, store data! seconds: %f\r\n",currentime);
-        
-        //skip if we are under x seconds since last save
-        if(currentime-LOG.last_save>=6*60){
-            printk("current storage position: %i\r\n",LOG.write_to_position);
-
-            memcpy(&LOG.data[LOG.write_to_position+0],&bmp_data.pressure,4);
-            memcpy(&LOG.data[LOG.write_to_position+4],&bmp_data.temperature,4);
-            LOG.write_to_position+=8;
-            LOG.last_save = currentime;
-            //start at beginning
-            if(LOG.write_to_position == LOG_MULTIPLIER*176){
-                start_logging();
-            } 
-        }
-        
-    }
     if(bmp_data.live){
 
         bmp_data.array[0+bmp_data.current_event*3]=bmp_data.pressure;
@@ -300,7 +274,6 @@ extern int8_t init_bmp(){
     
     bmp_data.current_event=0;
     bmp_data.max_events=1;
-    bmp_data.logging = false;
     bmp_data.live = false;
 
     k_sem_init(&bmp_drdy_sem, 0, 1);
@@ -370,11 +343,7 @@ extern uint8_t sleep_bmp(bool SLEEP){
     if(SLEEP){
         rslt = bmp5_set_power_mode(BMP5_POWERMODE_DEEP_STANDBY, &bmp581_dev);
     }else{
-        if(bmp_data.logging == true && bmp_data.live == false){
-            rslt = bmp5_set_power_mode(BMP5_POWERMODE_NORMAL, &bmp581_dev);
-        }else{
-            rslt = bmp5_set_power_mode(BMP5_POWERMODE_CONTINOUS, &bmp581_dev);
-        }
+        rslt = bmp5_set_power_mode(BMP5_POWERMODE_CONTINOUS, &bmp581_dev);
     }
     return rslt;
 }
@@ -393,29 +362,9 @@ extern uint8_t bmp_loggingmode(){
 void submit_config_bmp(){
     printk("bmp config received\r\n");
 
-    if(bmp_data.config[0]==4){
-        //just send logged data!
-        uint16_t datasize = LOG.write_to_position;
-
-        printk("datasize: %i \r\n",datasize);
-        uint16_t full_packages = datasize/176;
-        uint16_t rest_data = datasize%176;
-        printk("full_packages: %i rest: %i\r\n",full_packages,rest_data);
-        float time_delta = (float)(LOG.logging_start - (double)run_start_ticks()/RUN_TICKS_PER_SEC);
-        printk("time_delta: %f\r\n",time_delta);
-        uint8_t package_buffer[180];
-        for(uint16_t data_package =0; data_package<full_packages;data_package++){
-            memcpy(&package_buffer[0],&time_delta,4);
-            memcpy(&package_buffer[0]+4,&LOG.data[0]+data_package*176,176);
-            send_data(SENSOR_BMP581_ID, &package_buffer[0], 180);
-            k_sleep(K_MSEC(100));
-        }
-        memcpy(&package_buffer[0],&time_delta,4);
-        memcpy(&package_buffer[0]+4,&LOG.data[0]+176*full_packages,rest_data);
-        send_data(SENSOR_BMP581_ID, &package_buffer[0], rest_data+4);
-        printk("logging data transfered\r\n");
-        return;
-    }
+    /* Modes 3 (log to RAM) and 4 (send the RAM log) are gone since 1.2.0:
+     * the flash datalogger replaced them, and their 12 KB buffer was
+     * needed elsewhere. Both now simply leave the sensor off. */
 
     sleep_bmp(true);
     
@@ -432,9 +381,6 @@ void submit_config_bmp(){
         printk("iir: %d \n",*bmp_data.iir);
     }
     
-    if(bmp_data.config[0]==3){
-        start_logging();
-    }
     if(bmp_data.config[0]==1){
         bmp_data.live = true;
     }
