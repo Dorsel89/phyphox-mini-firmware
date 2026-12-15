@@ -160,7 +160,9 @@ async def run(dev, rep, args):
     before = await dev.read(spec.DATALOG_CFG)
     # 0x7E is the test-fill command of a special test build, never sent here
     for title, frame in (
-            ("unbekannter Befehl 0x05", spec.datalog_command(0x05)),
+            ("unbekannter Befehl 0x07", spec.datalog_command(0x07)),
+            ("Bewegung ohne Sensoren (0x05, Sensoren 0)", spec.motion_start_command(0)),
+            ("Bewegung mit Rate 0x06", spec.motion_start_command(spec.MOTION_ACC, rate=0x06)),
             ("unbekannter Befehl 0xFF", spec.datalog_command(0xFF)),
             ("Start mit Maske 0x10", spec.datalog_command(spec.DL_START, 0x10, 5)),
             ("Start mit Maske 0xF8", spec.datalog_command(spec.DL_START, 0xF8, 5))):
@@ -170,8 +172,9 @@ async def run(dev, rep, args):
     rep.check("Konfiguration nach abgelehnten Befehlen unveraendert",
               await dev.read(spec.DATALOG_CFG) == before,
               f"vorher {before.hex()}, nachher {(await dev.read(spec.DATALOG_CFG)).hex()}")
-    code = await dev.write_expect_error(spec.DATALOG_CFG, bytes([spec.DL_STOP, 0, 0, 0, 0]))
-    rep.check("Frame ueber 4 Byte wird abgelehnt (ATT 0x0D)",
+    code = await dev.write_expect_error(spec.DATALOG_CFG,
+                                        bytes([spec.DL_STOP] + [0] * spec.DL_CMD_MAX_LEN))
+    rep.check(f"Frame ueber {spec.DL_CMD_MAX_LEN} Byte wird abgelehnt (ATT 0x0D)",
               code == spec.ATT_INVALID_LENGTH,
               f"Antwort: {'angenommen' if code is None else hex(code)}")
 

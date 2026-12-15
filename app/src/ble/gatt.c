@@ -142,21 +142,19 @@ static ssize_t run_ctrl_write(struct bt_conn *conn, const struct bt_gatt_attr *a
 }
 
 /* --- datalog control -------------------------------------------------------
- * Write: command frame (cmd, mask, param lo, param hi).
- * Read:  the configuration in effect (running, mask, interval lo/hi, bthome).
+ * Write: command frame (cmd, mask, param lo, param hi), for 0x05 followed by
+ *        odr, acc range, gyro range.
+ * Read:  the state, DATALOG_STATE_LEN bytes (datalog_state_encode()).
  */
 
 static ssize_t datalog_cfg_read(struct bt_conn *conn, const struct bt_gatt_attr *attr, void *buf,
 				uint16_t len, uint16_t offset)
 {
 	struct datalog_state state;
-	uint8_t value[5];
+	uint8_t value[DATALOG_STATE_LEN];
 
 	datalog_get_state(&state);
-	value[0] = state.running ? DATALOG_CMD_START : DATALOG_CMD_STOP;
-	value[1] = state.mask;
-	sys_put_le16(state.interval_s, &value[2]);
-	value[4] = state.bthome ? 1 : 0;
+	datalog_state_encode(value, &state);
 
 	return bt_gatt_attr_read(conn, attr, buf, len, offset, value, sizeof(value));
 }
@@ -166,7 +164,7 @@ static ssize_t datalog_cfg_write(struct bt_conn *conn, const struct bt_gatt_attr
 {
 	/* Bytes a client leaves out keep the value of its previous write, as
 	 * in v1. The command in byte 0 triggers the action. */
-	static uint8_t frame[4];
+	static uint8_t frame[DATALOG_CMD_MAX_LEN];
 	struct datalog_cmd_msg msg;
 
 	if (offset + len > sizeof(frame)) {
@@ -180,6 +178,9 @@ static ssize_t datalog_cfg_write(struct bt_conn *conn, const struct bt_gatt_attr
 	msg.cmd = frame[0];
 	msg.mask = frame[1];
 	msg.param = sys_get_le16(&frame[2]);
+	msg.odr = frame[4];
+	msg.range_acc = frame[5];
+	msg.range_gyr = frame[6];
 
 	if (datalog_validate_cmd(&msg) != 0) {
 		return BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);

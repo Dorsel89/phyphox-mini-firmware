@@ -469,7 +469,7 @@ Gates every sensor notification. While no start command has been sent the firmwa
 
 ### Standalone data logging (device not connected) {#control-datalog}
 
-Periodically samples the selected sensors into a ring buffer (390 sectors of 4 KB) in external flash and, optionally, broadcasts the latest values as BTHome v2 advertisements. Settings survive a battery change. The records carry no time; segment headers in the flash say when the records behind them were taken (see storage).
+Logs into a ring buffer (390 sectors of 4 KB) in external flash while no phone is connected. Two modes, only one at a time; switching erases the log: environment - every interval one reading of CO2 / temperature / humidity / pressure, optionally broadcast as BTHome v2 advertisements; motion - acceleration and/or angular rate of the LSM6DSR at 12.5-208 Hz. A motion recording is armed by command 0x05 over a connection, begins when the phone disconnects (after an optional start delay) and ends when a phone connects again, after 30 minutes (auto-stop) or with a reset. Settings and the log survive a battery change. The stored data carries no time per value; headers in the flash say when the values behind them were taken (see storage).
 
 #### Daten (Auslesen) {#control-datalog-data}
 
@@ -478,7 +478,7 @@ Periodically samples the selected sensors into a ring buffer (390 sectors of 4 K
 | UUID | `cddf1010-30f7-4671-8b43-5e40ba53514a` |
 | Eigenschaften | notify |
 
-Dump output, oldest record first. Records are packed back to back and split across notifications of at most 244 bytes; a record is never split across two notifications. Record size depends on the sensor mask currently set (read it from datalog.config), not on the mask a record was logged with. This layout is the one sent to the client; it is not the layout in the flash (see storage).
+Dump output, oldest record first. Records are packed back to back and split across notifications of at most 244 bytes; a record is never split across two notifications. Environment dump (command 0x02): the record below. Motion dump (command 0x06): motion_record. Environment record size depends on the sensor mask currently set (read it from datalog.config), not on the mask a record was logged with. This layout is the one sent to the client; it is not the layout in the flash (see storage).
 
 **Datensatz**
 
@@ -503,17 +503,18 @@ Größe: 4 + 4 * popcount(mask) Byte.
 
 **Schreiben**
 
-A command frame, written as a single 4-byte write (this is what phyphox does). The firmware acts on a write that starts at offset 0; bytes that are not part of the write keep the value of the previous write, so a client that writes the bytes separately must write byte 0 last. A write that reaches beyond byte 3 is rejected with ATT error 0x0D, an unknown command (or a start with a mask above 0x0F) with ATT error 0x13.
+A command frame, written as a single write of 4 bytes, 7 for 0x05 (this is what phyphox does). The firmware acts on a write that starts at offset 0; bytes that are not part of the write keep the value of the previous write, so a client that writes the bytes separately must write byte 0 last. A write that reaches beyond byte 6 is rejected with ATT error 0x0D; an unknown command, a start with a mask above 0x0F or a 0x05 with invalid values with ATT error 0x13 (firmware 1.2.0 ignored an invalid 0x05 silently). Commands are executed in the background in the order they arrive.
 
 | Offset | Feld | Typ | Werte |
 |---|---|---|---|
-| 0 | `command` | `uint8` | `0x00` = stop<br>`0x01` = start<br>`0x02` = dump<br>`0x03` = erase<br>`0x04` = BTHome advertising |
+| 0 | `command` | `uint8` | `0x00` = stop (notes: stops environment logging, or disarms / ends a motion recording)<br>`0x01` = start environment logging (notes: switches to environment mode; coming from motion mode erases the log)<br>`0x02` = dump environment log<br>`0x03` = erase<br>`0x04` = BTHome advertising<br>`0x05` = arm motion recording (notes: 7 bytes, see motion_start; switches to motion mode)<br>`0x06` = dump motion recording |
 | 1 | `mask` | `uint8` | Bit 0 (`0x01`) = CO2 [Sensor: stcc4]<br>Bit 1 (`0x02`) = temperature [Sensor: hdc1080]<br>Bit 2 (`0x04`) = humidity [Sensor: hdc1080]<br>Bit 3 (`0x08`) = pressure [Sensor: bmp581] |
-| 2 | `param` | `uint16le` | Befehl `0x00`: unused<br>Befehl `0x01`: logging interval [s], Standard bei 0: 30<br>Befehl `0x02`: maximum record age to send [min] (0 = send the whole log)<br>Befehl `0x03`: unused<br>Befehl `0x04`: BTHome enable (0 = off, anything else = on) |
+| 2 | `param` | `uint16le` | Befehl `0x00`: unused<br>Befehl `0x01`: logging interval [s], Standard bei 0: 30<br>Befehl `0x02`: maximum record age to send [min] (0 = send the whole log)<br>Befehl `0x03`: unused<br>Befehl `0x04`: BTHome enable (0 = off, anything else = on)<br>Befehl `0x05`: start delay [s] (see motion_start)<br>Befehl `0x06`: recording (0 = newest, 1 = the one before, ...) |
 
 **Feld `command`**
 
-- Wert 0x02: Only answered while a measurement is running (control.run = start) and datalog.data is subscribed; otherwise nothing is sent. A second dump request while one is queued or running is ignored.
+- Wert 0x02: Only in environment mode. Only answered while a measurement is running (control.run = start) and datalog.data is subscribed; otherwise nothing is sent. A second dump request (0x02 or 0x06) while one is queued or running is ignored.
+- Wert 0x06: Only in motion mode; param = recording, 0 = newest. Same conditions as 0x02.
 
 **Feld `mask`**
 
@@ -527,14 +528,29 @@ A command frame, written as a single 4-byte write (this is what phyphox does). T
 
 **Lesen**
 
-The configuration actually in effect, including settings restored from flash after a battery change. A device that was never configured logs all sensors every 300 s.
+The configuration actually in effect, including settings restored from flash after a battery change, and the state of the motion logger. A device that was never configured logs all sensors every 300 s. 37 bytes: bytes 0-4 as in firmware 1.1.x, 5-32 as in 1.2.0, 33-36 new in 2.0.0. A client that reads fewer bytes (ATT MTU 23 without a long read) gets the first 22.
 
 | Feld | Offset | Typ | Einheit | Bytes | Bedeutung |
 |---|---|---|---|---|---|
-| `running` | 0 | `uint8` | – | 1 | 1 = logging, 0 = stopped (matches the start/stop command value) |
+| `running` | 0 | `uint8` | – | 1 | 1 = environment logging, 0 = stopped (matches the start/stop command value) |
 | `mask` | 1 | `uint8` | – | 1 | – |
 | `interval` | 2 | `uint16le` | s | 2 | – |
 | `bthome` | 4 | `uint8` | – | 1 | 1 = BTHome advertising enabled |
+| `mode` | 5 | `uint8` | – | 1 | – |
+| `motion_state` | 6 | `uint8` | – | 1 | – |
+| `end_reason` | 7 | `uint8` | – | 1 | how the last recording ended (since the last boot; after a reset only 3 is known) |
+| `sensors` | 8 | `uint8` | – | 1 | motion settings, as written with 0x05 |
+| `rate` | 9 | `uint8` | – | 1 | – |
+| `range_acc` | 10 | `uint8` | – | 1 | – |
+| `range_gyr` | 11 | `uint8` | – | 1 | – |
+| `start_delay` | 12 | `uint16le` | s | 2 | – |
+| `samples` | 14 | `uint32le` | – | 4 | newest recording: samples stored (what dump 0x06 sends) |
+| `recordings` | 18 | `uint16le` | – | 2 | recordings in the log |
+| `utc_start` | 20 | `uint32le` | s (Unix time) | 4 | newest recording: wall-clock time of t = 0; 0 = unknown (no phone sent the time in the power cycle of the recording) |
+| `duration` | 24 | `uint32le` | ms | 4 | newest recording |
+| `flags` | 28 | `uint8` | – | 1 | – |
+| `period` | 29 | `uint32le` | ns | 4 | measured sample period of the newest recording |
+| `capacity` | 33 | `uint32le` | – | 4 | motion samples the whole ring holds with the sensors set (131430 with both, 262860 with one; 0 with none) |
 
 #### Speicher {#control-datalog-storage}
 
@@ -548,8 +564,10 @@ The configuration actually in effect, including settings restored from flash aft
 | slots_per_sector | 409 |
 | segment_header_slots | 3 |
 | capacity_records | 158340 |
+| motion_samples_per_sector | {'both_sensors': 337, 'one_sensor': 674} |
+| capacity_motion_samples | {'both_sensors': 131430, 'one_sensor': 262860} |
 
-**Hinweis:** Format 2 (app/src/datalog/datalog_record.h). The partition is a ring of 390 sectors of 4 KB, each divided into 409 slots of 10 bytes. A slot holds one record or a third of a segment header. A record has no time and no mask - pressure (uint24, 0.1 Pa), CO2 (uint16, ppm), temperature (int16, 0.01 degC), humidity (uint16, 0.01 %RH), crc8; a value that is not available is stored as 0xFFFFFF (pressure), 0xFFFF (CO2, humidity) or 0x8000 (temperature). A segment header (3 slots) starts with the marker 0xFFFFFE in the pressure bytes and holds the version (2), the sequence number of the sector, the session number, the interval, the sensor mask, flags (bit 0: UTC valid), the logger clock of the next record, the Unix time for that clock and a crc32. The record at position n behind a header was taken at clock + n * interval. Sectors of the earlier format are not recognised, so the log is empty at the first start of this firmware. Capacity: a sector with one header holds 406 records, a full ring at most 390 * 406 = 158340. Every further segment header costs 3 records. A new header is written for the first record after a reset (new session); when the interval or the sensor selection changes or logging is started again; when a record is not exactly one interval after the one before (logging paused while a phone was connected, the sensor work queue did not answer in time, the datalog work queue was late by a whole interval); when the first wall-clock time of a session arrives; when a sector is full; and after erase. Records are taken on a fixed raster (start + n * interval), not one interval after the last one was written. The log survives a reset. When the ring is full, the oldest sector is erased and overwritten without a warning, so 389 sectors remain: at least 157934 records with one header per sector (derived from the code). Time: the device has no real-time clock. The logger clock in the headers runs with the uptime and, after a reset, continues one interval after the last stored record (plus the uptime until the first record), so a pause without power leaves no gap on the logger clock. Every reset starts a new session. The first wall-clock time a session receives (control.run, event_frame) is stored in a header - written at once, even if no record follows - and dates all records of that session, also those taken before the time arrived. Later times in the same session are ignored. Readout: datalog.data still sends int32 seconds relative to the experiment start plus one float32 per mask bit; missing values are NaN. Records of the running session are placed by the uptime and are exact. Records of an earlier session that knew the wall-clock time are placed at their real distance if the session that reads them out knows the time as well; a pause without power is then visible as a gap. Records of an earlier session that never got a time are placed directly before the session that follows them (no gap, the real pause is unknown). The same holds for all sessions if the reading client sends no time (1 byte event): they follow each other without gaps. The maximum age of the dump command refers to these times. There is no separator record between sessions, and the number of records without a date cannot be read out. A dump only runs while control.run is started and datalog.data is subscribed; otherwise it is aborted silently. Logging pauses while a phone is connected. Status: tested on one board with a debug build and the test fill command (2026-11-11), numbers in docs/module/datalog.md. Not tested: the time sent by the real phyphox app, power loss while writing, more than three sessions, overflow of sequence or session number.
+**Hinweis:** Format 2 (app/src/datalog/datalog_record.h). The partition is a ring of 390 sectors of 4 KB, each divided into 409 slots of 10 bytes. A slot holds one record or a third of a segment header. A record has no time and no mask - pressure (uint24, 0.1 Pa), CO2 (uint16, ppm), temperature (int16, 0.01 degC), humidity (uint16, 0.01 %RH), crc8; a value that is not available is stored as 0xFFFFFF (pressure), 0xFFFF (CO2, humidity) or 0x8000 (temperature). A segment header (3 slots) starts with the marker 0xFFFFFE in the pressure bytes and holds the version (2), the sequence number of the sector, the session number, the interval, the sensor mask, flags (bit 0: UTC valid), the logger clock of the next record, the Unix time for that clock and a crc32. The record at position n behind a header was taken at clock + n * interval. Sectors of the earlier format are not recognised, so the log is empty at the first start of this firmware. Capacity: a sector with one header holds 406 records, a full ring at most 390 * 406 = 158340. Every further segment header costs 3 records. A new header is written for the first record after a reset (new session); when the interval or the sensor selection changes or logging is started again; when a record is not exactly one interval after the one before (logging paused while a phone was connected, the sensor work queue did not answer in time, the datalog work queue was late by a whole interval); when the first wall-clock time of a session arrives; when a sector is full; and after erase. Records are taken on a fixed raster (start + n * interval), not one interval after the last one was written. The log survives a reset. When the ring is full, the oldest sector is erased and overwritten without a warning, so 389 sectors remain: at least 157934 records with one header per sector (derived from the code). Time: the device has no real-time clock. The logger clock in the headers runs with the uptime and, after a reset, continues one interval after the last stored record (plus the uptime until the first record), so a pause without power leaves no gap on the logger clock. Every reset starts a new session. The first wall-clock time a session receives (control.run, event_frame) is stored in a header - written at once, even if no record follows - and dates all records of that session, also those taken before the time arrived. Later times in the same session are ignored. Readout: datalog.data still sends int32 seconds relative to the experiment start plus one float32 per mask bit; missing values are NaN. Records of the running session are placed by the uptime and are exact. Records of an earlier session that knew the wall-clock time are placed at their real distance if the session that reads them out knows the time as well; a pause without power is then visible as a gap. Records of an earlier session that never got a time are placed directly before the session that follows them (no gap, the real pause is unknown). The same holds for all sessions if the reading client sends no time (1 byte event): they follow each other without gaps. The maximum age of the dump command refers to these times. There is no separator record between sessions, and the number of records without a date cannot be read out. A dump only runs while control.run is started and datalog.data is subscribed; otherwise it is aborted silently. Logging pauses while a phone is connected. Status: tested on one board with a debug build and the test fill command (2026-11-11), numbers in docs/module/datalog.md. Not tested: the time sent by the real phyphox app, power loss while writing, more than three sessions, overflow of sequence or session number. Motion sectors (app/src/datalog/motionlog_record.h, the same format as firmware 1.2.0): a 48-byte header (marker "PIMU", version 1, sensors, rate, ranges, sequence number, session, recording number, logger clock of the first sample with 1/65536 s, flags FIRST / GAP, trim value of the chip, measured period in ns, crc32), then raw int16 samples (acceleration x, y, z before angular rate x, y, z), 337 per sector with both sensors, 674 with one. Two fields of the header are programmed later into erased bytes, each with a crc8: the number of samples, when the sector is closed, and the Unix time of the first sample, as soon as a phone has sent the time. The header itself is written only once the sample period has been measured; the samples go in before it. A sector whose count is missing (reset during a recording) is counted up to its first erased sample at start-up. The ring may hold motion sectors only or environment sectors only: a mode switch erases it. Motion status: built, not yet tested on a board.
 
 ### Connection parameters and device name {#control-device_settings}
 
@@ -663,5 +681,27 @@ Log without a phone present, then collect the data later.
 **Fallstricke**
 
 - Read datalog.config first to learn the mask actually in use - it may have been restored from flash rather than set this session.
+- Starting environment logging while the fob is in motion mode erases the motion recordings; command 0x02 sends nothing in motion mode.
 - Earlier sessions are placed at their real distance only if the run control write carried the time (17 byte event frame, see control.run). With a 1 byte write all sessions follow each other without gaps.
 - Starting with a different mask keeps the log; the readout layout follows the mask set last, values a stored record lacks arrive as NaN and values outside that mask are not sent.
+
+### motion logging {#workflow-motion_logging}
+
+Record acceleration / angular rate without a phone, read it out later.
+
+1. `connect` `device`
+2. `write` `control.run` = `0x01 (+ experiment time, system time)` – phyphox sends the 17-byte form; it dates the recording
+3. `write` `datalog.config` – one 7-byte write: 0x05, sensors, start delay (uint16le), rate, range acc, range gyro
+4. `disconnect` – the recording begins after the start delay
+5. `connect` `device` – ends the recording (at the latest auto-stop after 30 min)
+6. `read` `datalog.config` – samples, duration, utc_start of the newest recording
+7. `subscribe` `datalog.data`
+8. `write` `control.run` = `0x01`
+9. `write` `datalog.config` – one 4-byte write: 0x06, 0x00, recording (uint16le, 0 = newest)
+10. `receive` `datalog.data` – parse with motion_record, size from the sensors read back
+
+**Fallstricke**
+
+- Arm again for every recording: a connect ends it, and a reset neither continues nor restarts it.
+- The gyroscope settles for ~40 ms after switching on; the firmware drops the first 80 ms when it is recorded (also in live measurements).
+- While a motion recording is armed or running the live LSM6DSR measurement of the next connection works as usual; the recording ends at the connect.

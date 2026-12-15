@@ -80,6 +80,7 @@ python test_datalog_reset.py --board A19
 python test_datalog_time.py --board A19              # Reset über SMP
 python test_datalog_time.py --board A19 --reset cmd --reset-cmd "nrfjprog --family NRF52 --reset"
 python test_datalog_time.py --board A19 --reset manual   # Strom von Hand trennen
+python test_motionlog.py --board A19 --log-seconds 30
 ```
 
 ## Was geprüft wird
@@ -95,6 +96,7 @@ python test_datalog_time.py --board A19 --reset manual   # Strom von Hand trenne
 | `test_datalog.py` | Konfiguration schreiben und zurücklesen, **ungültige Befehle → `0x13`**, Aufzeichnen ohne Verbindung mit **Maskenwechsel ohne Löschen (fehlende Werte = NaN)**, **Abruf nur bei laufender Messung**, vollständiger Abruf mit relativen Zeitstempeln, **feste Rasterung (Abstände innerhalb einer Phase streng, Phasenübergang getrennt)**, Altersfilter (Anzahl aus den Zeitstempeln berechnet), Wiederherstellung der alten Einstellung |
 | `test_datalog_reset.py` | **Das Log überlebt einen Reset** (Einstellungen und Datensätze), **die Logger-Uhr läuft nahtlos weiter** (erster neuer Datensatz zwei Intervalle hinter dem letzten alten). Reset über den SMP-Service (nur Build mit Bootloader, braucht `smpclient`), sonst überspringt sich der Test; zweiphasig mit Stromunterbrechung über `--phase before` / `--phase after` |
 | `test_datalog_time.py` | **Sitzungen und Uhrzeit des Datenloggers** (Satzformat 2): vier Sitzungen mit drei Resets und einer **gefälschten Uhr** (das phyphox-Ereignis mit Systemzeit, `--gap` = 3600 s später, ohne zu warten). Prüft: C exakt vor dem Messstart, B direkt vor C, **A liegt `--gap` s früher – die Datensätze vor und nach Ankunft der Zeit (rückwirkend)**, eine zweite, falsche Zeit in derselben Sitzung wird ignoriert, Abruf der letzten Minute enthält B und C, nicht A, und ein Abruf **mit 1-Byte-Ereignis (ohne Zeit)** setzt alle Sitzungen ohne Lücke. Reset über SMP, sonst `--reset cmd` / `--reset manual`; ohne Reset-Möglichkeit überspringt sich der Test, bevor er das Board anfasst. 4 bis 8 Minuten |
+| `test_motionlog.py` | **Bewegungs-Datenlogger**: ungültige Start-Befehle (`0x05`) → `0x13`, Aufnahme vorbereiten und Einstellungen/Kapazität zurücklesen, Trennen, `--log-seconds` aufzeichnen, Verbinden beendet die Aufnahme. Prüft Zustand (Ende-Grund, Dauer, Uhrzeit des Beginns, gemessene Rate), Abruf (`0x06`): Anzahl wie im Zustand, Zeit ab 0 streng steigend und gleichmäßig, \|a\| = 9,81 m/s² und Drehrate ≈ 0 in Ruhe, kein Einschwingen des Gyroskops; `0x02` sendet in Betriebsart Bewegung nichts, ohne neuen Start keine neue Aufnahme, **andere Einstellungen löschen die Aufnahme nicht**. Das Board muss still liegen. Löscht das Umwelt-Log |
 
 ### Das Wichtigste zum Verständnis
 
@@ -363,7 +365,7 @@ tests/
       report.py     Prüfungen und Messwerte sammeln und ausgeben
       store.py      die fortlaufende JSONL-Sammeldatei
       runner.py     Rahmen, damit jedes Skript auch allein läuft
-    test_*.py       je ein Sensor, dazu test_config.py, test_datalog_reset.py und test_datalog_time.py
+    test_*.py       je ein Sensor, dazu test_config.py, test_datalog_reset.py, test_datalog_time.py und test_motionlog.py
     run_all.py      alles in einer Verbindung, ein gemeinsamer run_id
     hwcheck.py      Hardware-Schnelltest, eigene Sammeldatei hwcheck.jsonl
     hwcheck_server.py, hwcheck_ui.html   Steuerseite im Browser
@@ -387,6 +389,7 @@ Datalog-Konfiguration wird auf den vorgefundenen Stand zurückgesetzt
 (abschaltbar mit `--no-restore`). Der Datalog-Inhalt selbst wird zu Testbeginn
 **gelöscht** (`0x03`), und `test_datalog_reset.py` startet im Modus `auto` einen
 echten Neustart des Boards über SMP (nur wenn der SMP-Service da ist);
-`test_datalog_time.py` löscht das Log ebenfalls und hinterlässt die Sitzungen A bis D darin (vier Resets). Die Forced Recalibration des STCC4 wird
+`test_datalog_time.py` löscht das Log ebenfalls und hinterlässt die Sitzungen A bis D darin (vier Resets); `test_motionlog.py` wechselt in die
+Betriebsart Bewegung und zurück, das löscht das Umwelt-Log. Die Forced Recalibration des STCC4 wird
 **nicht** automatisch ausgeführt, weil sie die Sensorkalibrierung dauerhaft
 verändert.

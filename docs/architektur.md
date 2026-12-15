@@ -29,6 +29,8 @@ flowchart LR
         BTH[(bthome_chan)]
         BAT[(battery_chan)]
         TIME[(time_sync_chan)]
+        MCTL[(motion_ctrl_chan)]
+        MQ[["motion_q (k_msgq)"]]
     end
     SM["app/<br>Zustandsautomat (SMF)"]
     SENS["sensors/<br>sensor_common + Module<br>bmp581, lsm6dsr, hdc1080, stcc4"]
@@ -58,6 +60,8 @@ flowchart LR
     STATE --> FOTA
     BAT -.-> FOTA
     CONN --> LOG
+    LOG --> MCTL --> SENS
+    SENS --> MQ --> LOG
     CONN --> PWR
     CTRL --> LOG
 ```
@@ -82,7 +86,7 @@ phyphox-mini-firmware/
 │       ├── app/              Zustandsautomat, Zeitbasis, Settings
 │       ├── ble/              GATT, Advertising, BTHome, Verbindungsparameter, Name
 │       ├── sensors/          sensor_common + je Sensor ein Ordner
-│       ├── datalog/          Datenlogger
+│       ├── datalog/          Datenlogger (Umwelt und Bewegung)
 │       ├── power/            Batterie
 │       └── fota/             Firmware-Update
 ├── boards/phyphox/phyfob/    Board-Definition (Devicetree, Defconfig)

@@ -185,6 +185,14 @@ class Interface:
                 fields.append({"name": f["name"], "offset": 4 + 4 * i, "type": f["type"]})
             out.append({"name": "record (all mask bits set)", "header_size": 0, "header": [],
                         "frame_size": 4 + 4 * (len(fields) - 1), "frame": fields, "variable": True})
+            mrec = node.get("motion_record")
+            if mrec:
+                mf = [{"name": "t", "offset": 0, "type": "float32le"}]
+                for i, f in enumerate(sorted((f for f in mrec["fields"] if "present_if_sensor_bit" in f),
+                                             key=lambda f: f["order"])):
+                    mf.append({"name": f["name"], "offset": 4 + 4 * i, "type": f["type"]})
+                out.append({"name": "motion record (both sensors)", "header_size": 0, "header": [],
+                            "frame_size": 4 + 4 * (len(mf) - 1), "frame": mf, "variable": True})
         return out
 
     def read_layout(self, entry):
@@ -200,6 +208,10 @@ class Interface:
         if role == "config" or role == "run":
             return node["fields"]
         if role == "datalog_config":
+            ms = node["write"].get("motion_start")
+            if cmd == 0x05 and ms:
+                # 0x05: byte 0 is the command, the rest is motion_start
+                return node["write"]["fields"][:1] + ms["fields"]
             return node["write"]["fields"]
         if role == "device_settings":
             fl = [{"name": "command", "offset": 0, "type": "uint8"}]
@@ -318,8 +330,9 @@ def summarize_config(entry, fields, parts, vals):
 
 def decode_datalog_write(iface, entry, data: bytes, finds):
     fields = {f["name"]: f for f in entry["node"]["write"]["fields"]}
-    if len(data) != 4:
-        finds.append((WARN, f"datalog command is {len(data)} bytes, the YAML describes a single 4-byte write"))
+    want = 7 if data and data[0] == 0x05 else 4
+    if len(data) != want:
+        finds.append((WARN, f"datalog command is {len(data)} bytes, the YAML describes a single {want}-byte write"))
     if not data:
         return "empty"
     cmd = data[0]
@@ -664,11 +677,13 @@ def check_experiment(iface: Interface, path: Path, rel: str) -> dict:
                 for lay in layouts:
                     res = check_output(iface, lay, off, size, kind, signed, endian, r, frames, role)
                     nerr = sum(1 for lv, _ in res["finds"] if lv == ERROR)
-                    if best is None or nerr < best[0]:
-                        best = (nerr, res, lay)
-                    if nerr == 0:
+                    # a layout whose record size matches "repeating" wins a tie
+                    score = (nerr, 0 if r is None or r == lay["frame_size"] else 1)
+                    if best is None or score < best[0]:
+                        best = (score, res, lay)
+                    if score == (0, 0):
                         break
-                nerr, res, lay = best
+                (nerr, _), res, lay = best
                 prefix = f"{short(uuid)} -> {var} (offset {off}, {conv}" + (f", repeating {r}" if r is not None else "") + ")"
                 for lv, m in res["finds"]:
                     if len(layouts) > 1 and lv == ERROR:
@@ -691,7 +706,7 @@ def check_experiment(iface: Interface, path: Path, rel: str) -> dict:
             for (uuid, trig), els in groups.items():
                 entry = iface.lookup(uuid)
                 cmd = None
-                if entry["role"] == "device_settings":
+                if entry["role"] in ("device_settings", "datalog_config"):
                     for ch in els:
                         if num(ch.get("offset")) == 0:
                             c0 = containers.get((ch.text or "").strip())
@@ -700,7 +715,8 @@ def check_experiment(iface: Interface, path: Path, rel: str) -> dict:
                 wf = iface.write_fields(entry, cmd)
                 extent = iface.fields_extent(wf)
                 if entry["role"] == "datalog_config":
-                    extent = 4
+                    # 7 bytes for 0x05 or a command that is not static
+                    extent = 4 if cmd is not None and cmd != 0x05 else 7
                 covered = set()
                 info_rows = []
                 bytevals: dict[int, float | None] = {}

@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import make_report                                                 # noqa: E402
 import test_bmp581, test_config, test_datalog, test_datalog_reset  # noqa: E402
-import test_datalog_time                                           # noqa: E402
+import test_datalog_time, test_motionlog                           # noqa: E402
 import test_device_info, test_hdc1080, test_lsm6dsr, test_stcc4   # noqa: E402
 from bleak import BleakScanner                                     # noqa: E402
 from minitest import spec, store                                   # noqa: E402
@@ -72,6 +72,10 @@ TESTS = [
      {"interval": 1, "a_seconds": 6.0, "b_seconds": 8.0, "c_seconds": 5.0,
       "d_seconds": 5.0, "gap": 3600, "max_age": 1, "idle": 3.0, "reset": "auto",
       "reset_cmd": None, "reboot_wait": 5.0, "restore": True}),
+    # erases the environment log (switches to motion mode and back)
+    ("motionlog", test_motionlog.run,
+     {"log_seconds": 60.0, "rate": 0x05, "idle": 3.0, "restore": True},
+     {"log_seconds": 20.0, "rate": 0x05, "idle": 3.0, "restore": True}),
 ]
 
 # a device only counts as a phyphox:mini if it has these

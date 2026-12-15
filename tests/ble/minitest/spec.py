@@ -121,7 +121,7 @@ PROPERTIES = {
 
 # --- ATT errors ------------------------------------------------------------
 ATT_VALUE_NOT_ALLOWED = 0x13       # rejected config / command, v2
-ATT_INVALID_LENGTH = 0x0D          # datalog command frame longer than 4 bytes
+ATT_INVALID_LENGTH = 0x0D          # datalog command frame longer than 7 bytes
 
 # --- device info (cddf1021) ------------------------------------------------
 # YAML (prose): uint8 protocol version, uint8 firmware major/minor/patch,
@@ -250,8 +250,12 @@ def interval_config(enable, interval_ms, minimum_ms):
 # --- datalog ---------------------------------------------------------------
 _DL_WRITE = _CONTROL["datalog"]["config"]["write"]["fields"]
 _DL_CMDS = {v["label"]: v["value"] for v in _field(_DL_WRITE, "command")["values"]}
-DL_STOP, DL_START = _DL_CMDS["stop"], _DL_CMDS["start"]
-DL_DUMP, DL_ERASE, DL_BTHOME = _DL_CMDS["dump"], _DL_CMDS["erase"], _DL_CMDS["BTHome advertising"]
+DL_STOP, DL_START = _DL_CMDS["stop"], _DL_CMDS["start environment logging"]
+DL_DUMP, DL_ERASE = _DL_CMDS["dump environment log"], _DL_CMDS["erase"]
+DL_BTHOME = _DL_CMDS["BTHome advertising"]
+DL_MOTION_START = _DL_CMDS["arm motion recording"]
+DL_MOTION_DUMP = _DL_CMDS["dump motion recording"]
+DL_CMD_MAX_LEN = 7                 # 0x05; every other command is 4 bytes
 _DL_BITS = {b["label"]: b["mask"] for b in _field(_DL_WRITE, "mask")["bits"]}
 DL_CO2, DL_TEMP = _DL_BITS["CO2"], _DL_BITS["temperature"]
 DL_HUMIDITY, DL_PRESSURE = _DL_BITS["humidity"], _DL_BITS["pressure"]
@@ -269,6 +273,78 @@ def datalog_command(cmd, mask=0, param=0):
 
 def datalog_record_size(mask):
     return 4 + 4 * bin(mask & 0x0F).count("1")
+
+
+# --- motion datalog ----------------------------------------------------------
+_DL_READ = _CONTROL["datalog"]["config"]["read"]["fields"]
+_MOTION_START = _CONTROL["datalog"]["config"]["write"]["motion_start"]["fields"]
+_MOTION_BITS = {b["label"]: b["mask"] for b in _field(_MOTION_START, "sensors")["bits"]}
+MOTION_ACC, MOTION_GYR = _MOTION_BITS["acceleration"], _MOTION_BITS["angular rate"]
+MOTION_RATES = {v["value"]: v["label"] for v in _field(_MOTION_START, "rate")["values"]}
+_MODES = _field(_DL_READ, "mode")["values"]
+DL_MODE_ENV = next(k for k, v in _MODES.items() if v == "environment")
+DL_MODE_MOTION = next(k for k, v in _MODES.items() if v == "motion")
+# motion_state / end_reason in the state read
+MOTION_IDLE, MOTION_ARMED, MOTION_WAITING, MOTION_RECORDING = 0, 1, 2, 3
+END_NONE, END_CONNECT, END_AUTOSTOP, END_RESET, END_STOP = 0, 1, 2, 3, 4
+assert set(_field(_DL_READ, "motion_state")["values"]) == {0, 1, 2, 3}
+assert set(_field(_DL_READ, "end_reason")["values"]) == {0, 1, 2, 3, 4}
+_MCAP = _CONTROL["datalog"]["storage"]["capacity_motion_samples"]
+MOTION_SAMPLES_BOTH, MOTION_SAMPLES_ONE = _MCAP["both_sensors"], _MCAP["one_sensor"]
+DATALOG_STATE_SIZE = max(f["offset"] + (4 if "32" in f["type"] else 2 if "16" in f["type"] else 1)
+                         for f in _DL_READ)                         # 37
+DATALOG_STATE_SIZE_V1 = 5          # firmware 1.1.x
+DATALOG_STATE_SIZE_120 = 33        # firmware 1.2.0
+
+
+def motion_start_command(sensors, delay_s=0, rate=0x05, range_acc=0x02, range_gyr=0x04):
+    """0x05: arm one recording, begins at the next disconnect (7 bytes)."""
+    return bytes([DL_MOTION_START, sensors, delay_s & 0xFF, (delay_s >> 8) & 0xFF,
+                  rate, range_acc, range_gyr])
+
+
+def motion_dump_command(recording=0):
+    """0x06: send recording n (0 = newest)."""
+    return datalog_command(DL_MOTION_DUMP, 0, recording)
+
+
+def motion_record_size(sensors):
+    """float32 t, then x, y, z per sensor (acceleration first)."""
+    return 4 + 12 * bin(sensors & 0x03).count("1")
+
+
+def motion_record_fields(sensors):
+    names = ["t"]
+    if sensors & MOTION_ACC:
+        names += ["ax", "ay", "az"]
+    if sensors & MOTION_GYR:
+        names += ["gx", "gy", "gz"]
+    return names
+
+
+def parse_datalog_state(raw):
+    """Read of cddf1011. "motion" is None for firmware 1.1.x (5 bytes),
+    "capacity" None up to 1.2.0 (33 bytes)."""
+    if len(raw) < DATALOG_STATE_SIZE_V1:
+        return None
+    s = {"running": raw[0], "mask": raw[1],
+         "interval_s": struct.unpack_from("<H", raw, 2)[0], "bthome": raw[4],
+         "motion": None}
+    if len(raw) >= DATALOG_STATE_SIZE_120:
+        s["motion"] = {
+            "mode": raw[5], "state": raw[6], "end_reason": raw[7],
+            "sensors": raw[8], "rate": raw[9], "range_acc": raw[10], "range_gyr": raw[11],
+            "delay_s": struct.unpack_from("<H", raw, 12)[0],
+            "samples": struct.unpack_from("<I", raw, 14)[0],
+            "recordings": struct.unpack_from("<H", raw, 18)[0],
+            "utc_start": struct.unpack_from("<I", raw, 20)[0],
+            "duration_ms": struct.unpack_from("<I", raw, 24)[0],
+            "flags": raw[28],
+            "period_ns": struct.unpack_from("<I", raw, 29)[0],
+            "capacity": (struct.unpack_from("<I", raw, 33)[0]
+                         if len(raw) >= DATALOG_STATE_SIZE else None),
+        }
+    return s
 
 
 # --- run control event with wall-clock time (cddf0004) -----------------------

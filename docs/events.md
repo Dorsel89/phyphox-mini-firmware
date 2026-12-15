@@ -19,10 +19,11 @@ Kopfkommentar von `events.h`. Zusätzlich liest `fota.c` mit `zbus_chan_read()` 
 | `app_state_chan` | `struct app_state_msg` (state) | `app_sm.c` (bei jedem Zustandswechsel) | `adv.c`, `fota.c` |
 | `sensor_cfg_chan` | `struct sensor_cfg_msg` (id, len, raw[20]) | `gatt.c`, Write auf eine Config-Characteristic | `sensor_common.c`, `device_settings.c` |
 | `sensor_data_chan` | `struct sensor_data_msg` (stream, buf, len) | `sensor_common.c` in `phyfob_sensor_publish()`, aufgerufen von den Sensor-Modulen | `gatt.c` |
-| `datalog_cmd_chan` | `struct datalog_cmd_msg` (cmd, mask, param) | `gatt.c`, Write auf `cddf1011` | `datalog.c` |
+| `datalog_cmd_chan` | `struct datalog_cmd_msg` (cmd, mask, param, odr, range_acc, range_gyr) | `gatt.c`, Write auf `cddf1011` | `datalog.c` |
 | `bthome_chan` | `struct bthome_msg` (mask, co2_ppm, temperature_c, humidity_rh, pressure_hpa) | `datalog.c` | `adv.c`, `app_sm.c` |
 | `battery_chan` | `struct battery_msg` (percent, millivolt) | `battery.c` (Ordner `power/`) | `ble_core.c` (setzt den Batteriestand im Battery Service) |
 | `time_sync_chan` | `struct time_sync_msg` (utc_ms, uptime_ticks) | `gatt.c`, Write auf `cddf0004` (nur wenn der Frame eine plausible Systemzeit trägt) | `datalog.c` |
+| `motion_ctrl_chan` | `struct motion_ctrl_msg` (start, gen, sensors, odr, range_acc, range_gyr) | `motionlog.c` (Beginn und Ende einer Bewegungsaufnahme) | `lsm6dsr.c` |
 
 Die Nachrichten im Einzelnen:
 
@@ -37,6 +38,12 @@ Die Nachrichten im Einzelnen:
 - `time_sync_msg`: die Echtzeit, die phyphox mit einem Ereignis schickt (Unix-Zeit in ms) und die Betriebszeit in Ticks, zu der sie eintraf.
   Sie wird vor `run_req_msg` veröffentlicht. Der Datalogger benutzt nur die erste Zeit einer Sitzung ([Datalogger, Zeit](module/datalog.md#zeit)).
 - `sensor_data_msg`: nur eine Referenz auf den Puffer des Sensors. Er ist nur gültig, bis `zbus_chan_pub()` zurückkehrt.
+- `motion_ctrl_msg`: `gen` zählt die Aufnahmen. Der LSM6DSR schreibt sie in jeden Block, so erkennt der Logger Blöcke einer früheren Aufnahme.
+
+**Kein Kanal: `motion_q`.** Die Messwerte einer Bewegungsaufnahme (Blöcke `struct motion_block`, bis 268 Byte, bis zu ~10 je Sekunde)
+gehen über eine `k_msgq` vom LSM6DSR (Sensor-Work-Queue) an den Datenlogger, nicht über zbus. Eine Warteschlange puffert, solange der Flash
+einen Sektor löscht, und sagt dem Erzeuger, wann sie voll ist (Rückstau). Ein zbus-Listener müsste die Daten ohnehin in eine eigene Warteschlange kopieren.
+Der Logger wartet darauf mit `k_work_poll` (`CONFIG_POLL`), ohne eigenen Thread.
 
 ## Reihenfolge der Beobachter
 

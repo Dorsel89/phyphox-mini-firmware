@@ -18,3 +18,23 @@ config PHYFOB_LSM6DSR_FIFO_BURST
 	  LSM6DSR yet. If the data of a packet is garbage after the first
 	  sample, switch this off: every word is then read in a transfer of its
 	  own (slower, same result).
+
+config PHYFOB_LSM6DSR_SETTLE_SAMPLES
+	int "Samples dropped after switching the sensor on"
+	default 2
+	range 0 50
+	depends on PHYFOB_SENSOR_LSM6DSR
+	help
+	  The first values after the output data rate is set are often
+	  wrong (seen up to full scale with firmware 1.1.x).
+
+config PHYFOB_LSM6DSR_GYRO_SETTLE_MS
+	int "Time the gyroscope needs after switching on [ms]"
+	default 80
+	range 0 500
+	depends on PHYFOB_SENSOR_LSM6DSR
+	help
+	  The angular rate reads up to several 100 deg/s at rest for about
+	  40 ms after it is switched on (seen on board A14 at 208 Hz; the
+	  datasheet gives a turn-on time of 70 ms). Samples from this time
+	  are dropped, in live mode and in the motion logger.

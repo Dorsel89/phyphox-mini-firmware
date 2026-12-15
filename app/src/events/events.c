@@ -37,3 +37,12 @@ ZBUS_CHAN_DEFINE(battery_chan, struct battery_msg, NULL, NULL,
 
 ZBUS_CHAN_DEFINE(time_sync_chan, struct time_sync_msg, NULL, NULL,
 		 ZBUS_OBSERVERS_EMPTY, ZBUS_MSG_INIT(.utc_ms = 0));
+
+ZBUS_CHAN_DEFINE(motion_ctrl_chan, struct motion_ctrl_msg, NULL, NULL,
+		 ZBUS_OBSERVERS_EMPTY, ZBUS_MSG_INIT(.start = false));
+
+#if defined(CONFIG_PHYFOB_MOTIONLOG)
+/* Filled by the LSM6DSR module, emptied by the datalogger. When it is full
+ * the samples wait in the FIFO of the sensor. */
+K_MSGQ_DEFINE(motion_q, sizeof(struct motion_block), CONFIG_PHYFOB_MOTIONLOG_BLOCKS, 8);
+#endif

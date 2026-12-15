@@ -108,6 +108,14 @@ phyphox schreibt die Befehle auf die Characteristic `cddf0004`. Der Automat wend
     bestanden), nicht auf `native_sim`. Der Plan nennt außerdem einen optionalen Unterzustand
     `READOUT` für das Auslesen des Datalogs. Er ist nicht umgesetzt.
 
+## Zweiter Automat: Bewegungsaufnahme
+
+Wann eine Bewegungsaufnahme des Datenloggers beginnt und endet, entscheidet ein eigener, kleiner SMF-Automat in
+[motionlog_sm.c](../app/src/datalog/motionlog_sm.c) mit den Zuständen Leerlauf, vorbereitet, Startverzögerung und nimmt auf.
+Er läuft auf der Datalog-Work-Queue, nicht auf der System-Work-Queue, und ist vom Gerätezustand oben unabhängig: Er sieht nur
+Verbindung ja/nein, die Befehle `0x05`/`0x00` und seine Zeitgeber. Übergänge: [Datalogger, Zustandsautomat](module/datalog.md#zustandsautomat),
+Unit-Tests in `tests/unit/motionlog_sm` (mit Attrappen für die Aktionen).
+
 ## Wo im Code?
 
 - [app/src/app/app_sm.c](../app/src/app/app_sm.c) – Zustände, Übergänge, Listener

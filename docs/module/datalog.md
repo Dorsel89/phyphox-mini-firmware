@@ -4,15 +4,22 @@
     Getestet ist das Flash-Format 2 mit der Zeitrekonstruktion: auf **einem Board** (A50) mit einem **Debug-Build mit Testbefüllung**
     (11. November 2026), Zahlen im Abschnitt [Messungen am Board](#messungen-am-board).
     **Nicht getestet** sind unter anderem die Zeit der echten phyphox-App, Stromausfall beim Schreiben, mehr als drei Sitzungen und der Stromverbrauch
-    ([vollständige Liste](#nicht-getestet)). Alles andere auf dieser Seite beschreibt den Code.
+    ([vollständige Liste](#nicht-getestet)). Der [Bewegungs-Logger](#bewegungs-logger) ist gebaut, aber noch auf keinem Board gelaufen.
+    Alles andere auf dieser Seite beschreibt den Code.
 
 ## Aufgabe
 
 Der Datalogger zeichnet Sensorwerte auf, während **kein Handy verbunden** ist, und liefert sie später per BLE aus.
-Optional sendet er nach jedem Datensatz die Werte als BTHome-Advertising. Er gibt dem Gerät so eine zweite Rolle als autonomer Logger
-(zum Beispiel für Langzeitmessungen von CO₂ und Temperatur).
+Er gibt dem Gerät so eine zweite Rolle als autonomer Logger. Er kennt zwei Betriebsarten, von denen immer nur eine läuft:
 
-Der Ablauf im Überblick, so wie ihn [datalog.c](../../app/src/datalog/datalog.c) umsetzt:
+- **Umwelt** (der größte Teil dieser Seite): in einem festen Intervall ein Datensatz mit CO₂, Temperatur, Luftfeuchtigkeit und Druck,
+  zum Beispiel für Langzeitmessungen. Optional gehen die Werte nach jedem Datensatz als BTHome-Advertising hinaus.
+- **Bewegung**: Beschleunigung und/oder Drehrate des LSM6DSR mit 12,5 bis 208 Hz, eine Aufnahme je Startbefehl,
+  siehe [Bewegungs-Logger](#bewegungs-logger). Das Protokoll ist dasselbe wie in Firmware 1.2.0.
+
+Ein Wechsel der Betriebsart löscht das Log (`ring_clear()`).
+
+Der Ablauf der Betriebsart Umwelt im Überblick, so wie ihn [envlog.c](../../app/src/datalog/envlog.c) umsetzt:
 
 1. Nach dem Start wacht der Logger in einem festen Zeitabstand (dem Logintervall) auf, liest die ausgewählten Sensoren
    einmal aus und hängt einen Datensatz an einen Ringspeicher im externen Flash an.
@@ -27,31 +34,42 @@ Eine Work-Queue ist ein Zephyr-Thread, der eingereichte Arbeitsaufträge einen n
 
 | Datei | Inhalt |
 |-------|--------|
-| [app/src/datalog/datalog.h](../../app/src/datalog/datalog.h) | Schnittstelle: `struct datalog_state`, `datalog_get_state()`, `datalog_validate_cmd()` |
-| [app/src/datalog/datalog.c](../../app/src/datalog/datalog.c) | Ringspeicher, Logger-Zeit und Echtzeit, periodisches Aufzeichnen, Befehle, Auslesen, Einstellungen |
+| [app/src/datalog/datalog.h](../../app/src/datalog/datalog.h) | Schnittstelle: `struct datalog_state`, `datalog_get_state()`, `datalog_state_encode()`, `datalog_validate_cmd()` |
+| [app/src/datalog/datalog_internal.h](../../app/src/datalog/datalog_internal.h) | Was sich die Dateien des Moduls teilen: Ring- und Uhrzustand, Einstellungen, Paketpuffer zum Auslesen |
+| [app/src/datalog/datalog.c](../../app/src/datalog/datalog.c) | Start, Einstellungen, Befehle, zbus-Listener, Echtzeit, Paketpuffer zum Auslesen, Zustand für den Lesezugriff |
+| [app/src/datalog/ring.c](../../app/src/datalog/ring.c) | Ringspeicher (Zugriff mit Bereichsprüfung, Header lesen, Position nach einem Neustart finden), Logger-Zeit |
+| [app/src/datalog/envlog.c](../../app/src/datalog/envlog.c) | Betriebsart Umwelt: Segment-Header, periodisches Aufzeichnen, `ring_clear()`, Auslesen, Testbefehl |
+| [app/src/datalog/motionlog.c](../../app/src/datalog/motionlog.c) | Betriebsart Bewegung: Blöcke des LSM6DSR in Sektoren schreiben, Zusammenfassung der neuesten Aufnahme, Auslesen |
+| [app/src/datalog/motionlog_sm.c](../../app/src/datalog/motionlog_sm.c), [motionlog_sm.h](../../app/src/datalog/motionlog_sm.h) | Zustandsautomat (SMF): wann eine Bewegungsaufnahme beginnt und endet |
 | [app/src/datalog/datalog_record.h](../../app/src/datalog/datalog_record.h), [datalog_record.c](../../app/src/datalog/datalog_record.c) | Format im Flash (Datensatz, Segment-Header) und zum Client, reine Funktionen ohne Hardwarezugriff |
+| [app/src/datalog/motionlog_record.h](../../app/src/datalog/motionlog_record.h), [motionlog_record.c](../../app/src/datalog/motionlog_record.c) | Format der Bewegungssektoren und zum Client, reine Funktionen |
 | [app/src/datalog/Kconfig](../../app/src/datalog/Kconfig) | Einstellungen des Moduls |
-| [app/src/datalog/CMakeLists.txt](../../app/src/datalog/CMakeLists.txt) | Baut `datalog.c` und `datalog_record.c` |
+| [app/src/datalog/CMakeLists.txt](../../app/src/datalog/CMakeLists.txt) | Baut die Dateien, die Bewegungsdateien nur mit `PHYFOB_MOTIONLOG` |
 | [app/overlays/datalog_test.conf](../../app/overlays/datalog_test.conf) | Schaltet den Testbefehl `0x7E` ein |
-| [app/src/events/events.h](../../app/src/events/events.h) | Befehle (`enum datalog_cmd`), Sensormaske (`LOG_SENSOR_*`), Kanäle `datalog_cmd_chan`, `bthome_chan` und `time_sync_chan` |
+| [app/src/events/events.h](../../app/src/events/events.h) | Befehle (`enum datalog_cmd`), Sensormaske (`LOG_SENSOR_*`), Kanäle `datalog_cmd_chan`, `bthome_chan`, `time_sync_chan` und `motion_ctrl_chan`, die Warteschlange `motion_q` |
 
 Die Module des Geräts reden nicht direkt miteinander, sondern über „zbus“-Kanäle, das sind Nachrichtenkanäle von Zephyr.
 Der Logger hört auf vier Kanäle: `datalog_cmd_chan` (Befehle), `conn_state_chan` (Verbindung steht oder nicht),
-`run_ctrl_chan` (eine Messung läuft oder nicht) und `time_sync_chan` (die Echtzeit, die phyphox mitschickt). Er veröffentlicht auf `bthome_chan`.
+`run_ctrl_chan` (eine Messung läuft oder nicht) und `time_sync_chan` (die Echtzeit, die phyphox mitschickt). Er veröffentlicht auf `bthome_chan`
+und, für eine Bewegungsaufnahme, auf `motion_ctrl_chan` an den LSM6DSR. Die Messwerte einer Bewegungsaufnahme kommen nicht über zbus,
+sondern über die Warteschlange `motion_q` (siehe [Bewegungs-Logger](#bewegungs-logger)).
 
 ## Konfiguration
 
 ### Befehle
 
 Der Logger wird über `cddf1011` gesteuert. Ein Befehl ist ein 4-Byte-Frame: Befehl, Sensormaske, Parameter (uint16, little endian).
+Nur `0x05` hat 7 Byte: dahinter folgen Rate, Messbereich Beschleunigung und Messbereich Drehrate.
 
 | Befehl | Name | Parameter | Wirkung im Code |
 |--------|------|-----------|-----------------|
-| `0x00` | stop | – | Setzt „läuft“ auf 0, speichert die Einstellungen, bricht den Zeitgeber für das nächste Aufzeichnen ab. Das Log bleibt unverändert. |
-| `0x01` | start | Logintervall in Sekunden (0 bedeutet 30 s) | Übernimmt Sensormaske und Intervall, setzt „läuft“ auf 1, speichert die Einstellungen. Der erste Datensatz entsteht erst nach einem vollen Intervall. Eine neue Sensormaske löscht das Log nicht. |
-| `0x02` | dump (Auslesen) | maximales Alter der Datensätze in Minuten (0 bedeutet alles) | Sendet das Log an das Handy, siehe [Auslesen](#auslesen). |
+| `0x00` | stop | – | Setzt „läuft“ auf 0, speichert die Einstellungen, bricht den Zeitgeber für das nächste Aufzeichnen ab. Eine vorbereitete Bewegungsaufnahme wird verworfen. Das Log bleibt unverändert. |
+| `0x01` | start (Umwelt) | Logintervall in Sekunden (0 bedeutet 30 s) | Übernimmt Sensormaske und Intervall, setzt „läuft“ auf 1, speichert die Einstellungen. Der erste Datensatz entsteht erst nach einem vollen Intervall. Eine neue Sensormaske löscht das Log nicht. Kommt der Logger aus der Betriebsart Bewegung, wird das Log gelöscht. |
+| `0x02` | dump (Auslesen) | maximales Alter der Datensätze in Minuten (0 bedeutet alles) | Sendet das Log an das Handy, siehe [Auslesen](#auslesen). Nur in der Betriebsart Umwelt, sonst sendet er nichts. |
 | `0x03` | erase (Löschen) | – | Verwirft alle Datensätze, siehe [Was „Löschen“ wirklich tut](#was-loschen-wirklich-tut). |
 | `0x04` | BTHome | 0 bedeutet aus, jeder andere Wert an | Schaltet BTHome ein oder aus und speichert die Einstellungen. |
+| `0x05` | Bewegungsaufnahme vorbereiten | Startverzögerung in Sekunden; Byte 1 sind die Sensoren (Bit 0 Beschleunigung, Bit 1 Drehrate) | Wechselt in die Betriebsart Bewegung (aus Umwelt: Log löschen) und bereitet genau eine Aufnahme vor, siehe [Bewegungs-Logger](#bewegungs-logger). |
+| `0x06` | Bewegungsaufnahme auslesen | Nummer der Aufnahme, 0 ist die neueste | Nur in der Betriebsart Bewegung, siehe [Auslesen einer Bewegungsaufnahme](#auslesen-einer-bewegungsaufnahme). |
 | `0x7E` | Test-Fill (Testdaten) | Anzahl der Datensätze | Nur mit der Kconfig-Option `PHYFOB_DATALOG_TEST_FILL`, siehe [Testbefehl](#testbefehl). |
 
 Maske (Bits der Sensorauswahl, nur bei „start“ ausgewertet): Bit 0 CO₂, Bit 1 Temperatur, Bit 2 Luftfeuchtigkeit, Bit 3 Druck.
@@ -61,15 +79,17 @@ Alle vier zusammen sind `0x0F` (`LOG_SENSOR_ALL`).
 wird mit dem ATT-Fehler „value not allowed“ beantwortet (`BT_ATT_ERR_VALUE_NOT_ALLOWED`, ATT ist das Zugriffsprotokoll von Bluetooth LE):
 
 - „start“ mit einer Maske, in der ein Bit oberhalb von Bit 3 gesetzt ist (Maske größer als `0x0F`),
+- `0x05` ohne Sensor oder mit einem Bit oberhalb von Bit 1, mit einer Rate außerhalb von 1 bis 5 oder einem unbekannten Messbereich
+  (Firmware 1.2.0 hat solche Befehle stillschweigend ignoriert),
 - jeder Befehl, der nicht in der Tabelle steht,
 - Befehl `0x7E`, wenn die Firmware ohne `PHYFOB_DATALOG_TEST_FILL` gebaut wurde.
 
 Alles andere nimmt die Prüfung an, auch „start“ mit Maske 0 und jedes Intervall von 0 bis 65535. Mit Maske 0 oder Intervall 0 wird
-allerdings kein Zeitgeber gestartet, es entstehen also keine Datensätze (`tick_schedule()`).
-Zusätzlich lehnt `datalog_cfg_write()` in [gatt.c](../../app/src/ble/gatt.c) Schreibzugriffe ab, die über das Ende des 4-Byte-Frames hinausgehen
+allerdings kein Zeitgeber gestartet, es entstehen also keine Datensätze (`envlog_tick_start()`).
+Zusätzlich lehnt `datalog_cfg_write()` in [gatt.c](../../app/src/ble/gatt.c) Schreibzugriffe ab, die über das Ende des 7-Byte-Frames hinausgehen
 (`BT_ATT_ERR_INVALID_ATTRIBUTE_LEN`).
 
-**Fehlende Bytes.** Der Frame wird in `gatt.c` zwischengespeichert. Schreibt ein Client weniger als vier Byte, behalten die fehlenden Bytes den Wert
+**Fehlende Bytes.** Der Frame wird in `gatt.c` zwischengespeichert. Schreibt ein Client weniger Bytes, behalten die fehlenden Bytes den Wert
 des vorherigen Schreibzugriffs. Ausgeführt wird der Befehl, sobald Byte 0 geschrieben wird. Ein Schreibzugriff, der erst bei einem
 späteren Offset beginnt, füllt nur den Frame und löst nichts aus. Wer zum Beispiel nur das Befehlsbyte `0x02` schreibt, liest das maximale
 Alter aus dem früheren Schreibzugriff.
@@ -77,29 +97,46 @@ Alter aus dem früheren Schreibzugriff.
 **Befehlswarteschlange.** Die Befehle gehen über eine Warteschlange mit Platz für vier Einträge zur Work-Queue. Ist sie voll,
 wird ein weiterer Befehl ohne Fehlermeldung verworfen (der Schreibzugriff selbst meldet trotzdem Erfolg). Während eines Auslesens
 bleiben neue Befehle liegen, denn die Work-Queue ist dann mit dem Auslesen beschäftigt. Ein „stop“ kann ein laufendes Auslesen deshalb nicht unterbrechen.
-Ein zweiter „dump“, solange einer wartet oder läuft, wird ignoriert.
+Ein zweiter „dump“ (`0x02` oder `0x06`), solange einer wartet oder läuft, wird ignoriert.
 
 Solange der Flash nicht geöffnet werden konnte (oder die Initialisierung noch läuft), werden alle Befehle verworfen.
 
 ### Lesen von `cddf1011`
 
-Ein Lesezugriff liefert fünf Byte (`datalog_cfg_read()` in [gatt.c](../../app/src/ble/gatt.c)):
+Ein Lesezugriff liefert 37 Byte (`datalog_cfg_read()` in [gatt.c](../../app/src/ble/gatt.c), zusammengesetzt von `datalog_state_encode()`).
+Die ersten 5 Byte sind dieselben wie in Firmware 1.1.x, die Bytes 5 bis 32 dieselben wie in 1.2.0, die Bytes 33 bis 36 sind neu.
+Alle Zahlen little endian.
 
 | Byte | Inhalt |
 |------|--------|
-| 0 | `0x01`, wenn der Logger läuft, sonst `0x00` |
+| 0 | `0x01`, wenn der Umwelt-Logger läuft, sonst `0x00` |
 | 1 | Sensormaske |
-| 2 und 3 | Logintervall in Sekunden (uint16, little endian) |
+| 2 und 3 | Logintervall in Sekunden (uint16) |
 | 4 | `1`, wenn BTHome an ist, sonst `0` |
+| 5 | Betriebsart: 0 Umwelt, 1 Bewegung |
+| 6 | Zustand der Bewegungsaufnahme: 0 Leerlauf, 1 vorbereitet (beginnt beim Trennen), 2 Startverzögerung läuft, 3 nimmt auf |
+| 7 | wie die letzte Aufnahme endete (seit dem letzten Start): 0 –, 1 Handy verbunden, 2 Auto-Stopp, 3 Neustart, 4 Stopp-Befehl |
+| 8 bis 11 | Sensoren, Rate, Messbereich Beschleunigung, Messbereich Drehrate, wie mit `0x05` geschrieben |
+| 12 und 13 | Startverzögerung in Sekunden (uint16) |
+| 14 bis 17 | neueste Aufnahme: gespeicherte Messzeitpunkte (uint32), so viele sendet `0x06` |
+| 18 und 19 | Zahl der Aufnahmen im Log (uint16) |
+| 20 bis 23 | neueste Aufnahme: Unix-Zeit des ersten gespeicherten Werts (uint32), 0 wenn unbekannt |
+| 24 bis 27 | neueste Aufnahme: Dauer in ms (uint32) |
+| 28 | Bit 0: Anfang der neuesten Aufnahme überschrieben, Bit 1: sie hat Lücken (FIFO-Überlauf) |
+| 29 bis 32 | gemessene Periode der neuesten Aufnahme in ns (uint32) |
+| 33 bis 36 | Messzeitpunkte, die der ganze Ring mit den eingestellten Sensoren fasst (uint32): 131 430 mit beiden, 262 860 mit einem |
 
-Die Werte kommen aus einer Kopie der Einstellungen, die `datalog_get_state()` unter einer Sperre liefert. Vor Abschluss der Initialisierung und wenn der Flash nicht
-verfügbar ist, sind alle fünf Byte 0.
+Die Werte kommen aus einer Kopie, die `state_update()` nach jeder Änderung auf der Datalog-Work-Queue anlegt und `datalog_get_state()` unter einer Sperre liefert.
+Vor Abschluss der Initialisierung und wenn der Flash nicht verfügbar ist, sind alle Bytes 0.
+Ein Client ohne „long read“ bekommt bei der kleinsten ATT-MTU (23) nur die ersten 22 Byte; phyphox handelt eine größere MTU aus.
 
 Vollständige Tabellen für Clients: [BLE-Schnittstelle, Datalogger](../ble-schnittstelle.md#control-datalog).
 
 ### Speicherung der Einstellungen
 
-Sensormaske, Intervall, „läuft“ und BTHome liegen im Settings-Subsystem von Zephyr unter dem Schlüssel `datalog/cfg`.
+Sensormaske, Intervall, „läuft“ und BTHome liegen im Settings-Subsystem von Zephyr unter dem Schlüssel `datalog/cfg`,
+Betriebsart und die Einstellungen der Bewegungsaufnahme (Sensoren, Rate, Messbereiche, Startverzögerung, 8 Byte) unter `datalog/motion`.
+Der zweite Schlüssel wird erst geschrieben, wenn das Gerät einmal in der Betriebsart Bewegung war. Ein gespeicherter Wert mit unzulässigen Einstellungen wird beim Laden verworfen.
 In `app/prj.conf` ist dafür das NVS-Backend eingestellt; die Daten liegen in der Partition `storage` (32 KB ab Adresse `0x72000` im externen Flash).
 Der Wert hat sechs Byte: Maske, läuft, BTHome, ein reserviertes Byte, Intervall (uint16). Gespeichert wird nach den Befehlen „start“, „stop“ und „BTHome“.
 Beim Start lädt [app_settings.c](../../app/src/app/app_settings.c) alle Einstellungen. Das Datalog-Modul startet laut Kconfig danach.
@@ -123,7 +160,7 @@ Der Befehl `0x7E` ist nur vorhanden, wenn `CONFIG_PHYFOB_DATALOG_TEST_FILL` gese
 [datalog_test.conf](../../app/overlays/datalog_test.conf) schaltet sie ein, gedacht zusätzlich zur Debug-Konfiguration
 (`-DEXTRA_CONF_FILE="overlays/debug.conf;overlays/datalog_test.conf"`). Laut Kconfig-Text gehört sie nie in einen Release-Build.
 
-Der Parameter ist die Anzahl `n` der Datensätze. Die Funktion `test_fill()` hängt `n` erfundene Datensätze mit allen vier Werten an das Log an,
+Der Parameter ist die Anzahl `n` der Datensätze. Die Funktion `envlog_test_fill()` hängt `n` erfundene Datensätze mit allen vier Werten an das Log an,
 so als hätte der Logger `n` Intervalle lang bis jetzt gelaufen. Die Zeiten liegen im Abstand des eingestellten Intervalls
 (bei Intervall 0: 1 s) und enden bei der aktuellen Logger-Zeit. Was danach aufgezeichnet wird, gehört nicht mehr zu dieser künstlichen Reihe (es beginnt mit einem neuen Header). Die Werte hängen vom Zähler `i` ab: CO₂ `400 + (i mod 600)` ppm, Temperatur `20 + (i mod 50) / 10` °C,
 Luftfeuchtigkeit `40 + (i mod 30)` %RH, Druck `1000 + (i mod 20) / 10` hPa. Bestehende Datensätze werden nicht gelöscht. Beim ersten Schreibfehler hört die Funktion auf.
@@ -238,7 +275,8 @@ Die Datensatzgröße im Flash ist immer 10 Byte, unabhängig davon, wie viele Se
 
 ## Ring im Flash
 
-Der Code in `datalog.c` benutzt die Partition Sektor für Sektor:
+Der Code in [ring.c](../../app/src/datalog/ring.c) und [envlog.c](../../app/src/datalog/envlog.c) benutzt die Partition Sektor für Sektor
+(Bewegungssektoren: [Bewegungs-Logger](#bewegungs-logger)):
 
 - **Schreiben.** Ein Datensatz kommt in den nächsten freien Slot des aktuellen Sektors. Ist der Sektor voll (oder das Log noch leer),
   wird der nächste Sektor des Rings (mit Umlauf von hinten nach vorn) zuerst gelöscht und bekommt dann einen Segment-Header mit einer um eins höheren Sequenznummer
@@ -248,7 +286,7 @@ Der Code in `datalog.c` benutzt die Partition Sektor für Sektor:
   Darin liest der Code alle Slots bis zum ersten völlig leeren. Dort geht es weiter. Beschädigte Slots auf dem Weg zählen als belegt. Aus dem zuletzt gefundenen Header und der Zahl der Slots dahinter
   ergibt sich die Logger-Zeit, bei der es weitergeht (siehe [Zeit](#zeit)). Im Flash muss dafür nichts Zusätzliches
   gemerkt werden. Das Log übersteht deshalb Neustarts und Firmware-Updates, solange die Partition `datalog` nicht überschrieben wird.
-- **Lesereihenfolge.** `dump()` beginnt beim ältesten Sektor, das ist der Sektor nach dem aktuellen. Ein Sektor gehört nur dann zum Ring (`ring_sector()` prüft das), wenn seine Sequenznummer genau der Zahl entspricht,
+- **Lesereihenfolge.** `envlog_dump()` beginnt beim ältesten Sektor, das ist der Sektor nach dem aktuellen. Ein Sektor gehört nur dann zum Ring (`ring_sector()` prüft das), wenn seine Sequenznummer genau der Zahl entspricht,
   die ein lückenlos beschriebener Ring an dieser Stelle hätte. Veraltete Sektoren aus früheren Läufen werden so nicht mitgelesen. Gelesen wird in Stücken zu je 16 Slots.
 - **Ring voll.** Dann wird der älteste Sektor gelöscht und neu benutzt. Die ältesten Datensätze (bis zu 406) verschwinden auf einen Schlag. Es gibt keine Warnung.
 
@@ -314,11 +352,16 @@ Die Firmware übernimmt davon Folgendes:
 | `PHYFOB_DATALOG_PRIORITY` | 10 | Thread-Priorität. Laut Kommentar weniger dringend als die Sensor-Work-Queue, damit ein Auslesen die Live-Daten nicht verzögert. |
 | `PHYFOB_DATALOG_TEST_FILL` | aus | Testbefehl `0x7E` |
 | `PHYFOB_DATALOG_LOG_LEVEL` | (aus der Vorlage für Log-Einstellungen) | Detailgrad der Logmeldungen |
+| `PHYFOB_MOTIONLOG` | an (wenn der LSM6DSR-Treiber gebaut wird) | Betriebsart Bewegung |
+| `PHYFOB_MOTIONLOG_AUTOSTOP_MIN` | 30 | Eine Bewegungsaufnahme endet spätestens nach so vielen Minuten |
+| `PHYFOB_MOTIONLOG_WATERMARK` | 128 | FIFO-Wörter, bei denen der LSM6DSR den Interrupt auslöst (64 Messzeitpunkte mit beiden Sensoren) |
+| `PHYFOB_MOTIONLOG_BLOCKS` | 4 | Plätze der Warteschlange `motion_q` |
+| `PHYFOB_MOTIONLOG_BLOCK_SIZE` | 252 | Byte Messwerte je Block (21 Messzeitpunkte mit beiden Sensoren, 42 mit einem) |
 
 ## Auslesen
 
-Der Befehl „dump“ startet `dump()` auf der Datalog-Work-Queue. Das Auslesen **läuft nur, solange eine Messung läuft**, das heißt, nachdem das Handy `0x01` auf die Run-Control-Characteristic `cddf0004` geschrieben hat
-(Kanal `run_ctrl_chan`). Ohne laufende Messung, bei Maske 0 oder ohne geöffneten Flash kehrt `dump()` ohne Meldung an das Handy zurück.
+Der Befehl „dump“ startet `envlog_dump()` auf der Datalog-Work-Queue. Das Auslesen **läuft nur, solange eine Messung läuft**, das heißt, nachdem das Handy `0x01` auf die Run-Control-Characteristic `cddf0004` geschrieben hat
+(Kanal `run_ctrl_chan`). Ohne laufende Messung, bei Maske 0 oder ohne geöffneten Flash kehrt `envlog_dump()` ohne Meldung an das Handy zurück.
 Der Beginn der Messung ist der Nullpunkt der Zeit im ausgelesenen Format. Das Format auf dem Draht ist gegenüber Format 1 unverändert.
 
 - **Reihenfolge.** Vom ältesten zum neuesten Datensatz.
@@ -345,8 +388,107 @@ Die Zeit eines Datensatzes wird beim Auslesen zusammengesetzt: Logger-Zeit aus d
 | **Frühere Sitzung, die die Echtzeit kannte**, ausgelesen in einer Sitzung, die sie auch kennt | An ihrem wirklichen Abstand: Die Zeit ohne Strom zwischen den Sitzungen ist als Lücke sichtbar. |
 | **Frühere Sitzung, die nie eine Zeit bekam**, oder ein Lesegerät, das keine Zeit schickt (Ereignis mit einem Byte) | Direkt vor der Sitzung, die auf sie folgt, ohne Lücke (die wirkliche Pause ist unbekannt). Schickt das Lesegerät keine Zeit, folgen alle früheren Sitzungen lückenlos aufeinander, wie in Format 1. |
 
-Technisch bekommt eine Sitzung ohne Zeit die Verschiebung der nächsten Sitzung, die eine Zeit kennt (`look_ahead()` in `datalog.c`). Gibt es keine, bleibt sie dort, wo die Logger-Zeit sie hinlegt.
+Technisch bekommt eine Sitzung ohne Zeit die Verschiebung der nächsten Sitzung, die eine Zeit kennt (`look_ahead()` in `envlog.c`). Gibt es keine, bleibt sie dort, wo die Logger-Zeit sie hinlegt.
 Das „Alter“ des Befehls „dump“ bezieht sich auf diese zusammengesetzten Zeiten.
+
+## Bewegungs-Logger
+
+Gebaut nach dem Vorbild von Firmware 1.2.0 (Branch `main`), mit demselben Protokoll und demselben Sektorformat.
+Anders aufgeteilt: Die Hardware des LSM6DSR (FIFO, Interrupt, Zeitbasis) gehört allein dem Sensortreiber, der Logger kennt nur Blöcke von Messwerten.
+
+!!! warning "Noch auf keinem Board gelaufen"
+    Gebaut ohne Warnungen; die Unit-Tests (`motionlog_record`, `motionlog_sm`, `lsm6dsr_fifo`) lassen sich bauen, sind aber noch nicht gelaufen.
+    Der BLE-Test `tests/ble/test_motionlog.py` ist portiert, aber noch nicht gelaufen. Ebenfalls nicht gemessen: wie lange das Löschen eines Sektors dauert. Davon hängt ab, ob der FIFO
+    bei 208 Hz mit beiden Sensoren je überläuft (er reicht für etwa 1,2 s).
+
+### Ablauf
+
+1. Ein Handy schreibt `0x05` (Sensoren, Startverzögerung, Rate, Messbereiche). Kommt der Logger aus der Betriebsart Umwelt, wird das Log gelöscht.
+   Andere Sensoren, Rate oder Messbereiche als bei der Aufnahme davor löschen es **nicht** (anders als in 1.2.0): Jeder Sektor sagt selbst, wie seine Werte entstanden sind.
+2. Beim Trennen beginnt die Startverzögerung, danach die Aufnahme: Der Logger schickt auf `motion_ctrl_chan` einen Start an den LSM6DSR.
+3. Der LSM6DSR schreibt seine Messwerte in den FIFO. Bei jedem Watermark-Interrupt liest die Sensor-Work-Queue ihn aus, setzt die Wörter zu
+   Messzeitpunkten zusammen ([lsm6dsr_fifo.c](../../app/src/sensors/lsm6dsr/lsm6dsr_fifo.c)) und legt Blöcke in die Warteschlange `motion_q`.
+   Ein Block trägt die Zeit seines ersten Werts und die Periode.
+4. Die Datalog-Work-Queue wartet mit `k_work_poll` auf die Warteschlange und schreibt die Blöcke in Sektoren.
+5. Die Aufnahme endet, wenn sich ein Handy verbindet, nach `PHYFOB_MOTIONLOG_AUTOSTOP_MIN` Minuten, mit `0x00` oder einem Neustart.
+   Der LSM6DSR liest dann den Rest des FIFO und schickt einen letzten Block mit dem Merker „Ende“; erst dann schließt der Logger den Sektor.
+   Kommt dieser Block nicht innerhalb von 5 s, schließt er ihn trotzdem.
+6. Jede Aufnahme braucht einen neuen Startbefehl. Nach einem Neustart läuft keine weiter.
+
+Konfiguriert phyphox in der nächsten Verbindung den LSM6DSR für eine Live-Messung, beendet der Treiber die Aufnahme vorher selbst (mit Ende-Block).
+
+### Zustandsautomat
+
+[motionlog_sm.c](../../app/src/datalog/motionlog_sm.c) entscheidet nur, die Aktionen (Startverzögerung, Aufnahme starten und beenden) stehen in `motionlog.c`.
+Ein Unit-Test ersetzt sie durch Attrappen (`tests/unit/motionlog_sm`).
+
+| Zustand | Ereignis | Nächster Zustand |
+|---------|----------|------------------|
+| Leerlauf | `0x05` | vorbereitet (verbunden) |
+| vorbereitet | Trennen | Startverzögerung |
+| vorbereitet | `0x00` | Leerlauf |
+| Startverzögerung | abgelaufen | nimmt auf |
+| Startverzögerung | Verbinden | vorbereitet (noch nichts aufgenommen) |
+| Startverzögerung | `0x00` | Leerlauf |
+| nimmt auf | Verbinden, Auto-Stopp, `0x00`, Sensor beendet | Leerlauf |
+
+Die Verbindungsereignisse kommen über eine eigene kleine Warteschlange in derselben Reihenfolge an, in der sie geschehen sind, damit eine kurze Verbindung nicht verloren geht.
+Der Kanal `conn_state_chan` meldet auch geänderte Verbindungsparameter; gezählt werden nur Wechsel zwischen verbunden und getrennt.
+
+### Zeitbasis
+
+Die Rate des LSM6DSR weicht bis zu etwa 8 % von der Nennrate ab (A14: 218 Hz bei „208 Hz“). Der Treiber misst deshalb die Periode:
+Zum Zeitpunkt jedes Watermark-Interrupts weiß er, wie viele Wörter bis dahin im FIFO angekommen sind. Aus dem ersten und dem neuesten Interrupt ergibt sich die Periode,
+gültig ab 64 Messzeitpunkten Abstand. Ein Interrupt, der während des Auslesens kommt, gibt keinen Zeitpunkt (der Füllstand hat sich dabei verändert).
+Bis zur ersten Messung gilt die Nennrate, korrigiert um den Abgleichwert des Chips (`freq_fine`).
+
+Der Header eines Sektors wird erst geschrieben, wenn die Periode gemessen ist. Die Messwerte kommen schon vorher in den Sektor, die Header-Bytes bleiben so lange gelöscht.
+So springt die Zeit am Ende des ersten Sektors nicht zurück. Jeder Sektor ist ein neuer Bezugspunkt, Fehler der Periode summieren sich nicht.
+
+Nach dem Einschalten verwirft der Treiber die ersten Messzeitpunkte (`PHYFOB_LSM6DSR_SETTLE_SAMPLES`, mit Drehrate mindestens die ersten
+`PHYFOB_LSM6DSR_GYRO_SETTLE_MS` = 80 ms, das Gyroskop schwingt etwa 40 ms ein). Das gilt jetzt auch für Live-Messungen.
+
+### Rückstau und Lücken
+
+Ist die Warteschlange voll (der Flash löscht gerade einen Sektor), liest der Treiber den FIFO nicht weiter und versucht es nach 20 ms wieder.
+Die Werte warten im FIFO (512 Wörter, bei 208 Hz mit beiden Sensoren etwa 1,2 s). Läuft der FIFO doch über, wirft der Treiber seinen Inhalt weg,
+startet ihn neu und markiert den nächsten Block als Lücke. Der Logger beginnt dann einen neuen Sektor mit dem Merker `GAP`. Die gemessene Periode bleibt erhalten.
+
+### Format im Flash
+
+Aus [motionlog_record.h](../../app/src/datalog/motionlog_record.h), dasselbe Format wie in Firmware 1.2.0 (Kennung „PIMU“, Version 1).
+Ein Sektor hat einen Header von 48 Byte, danach rohe int16-Werte (Beschleunigung x, y, z vor Drehrate x, y, z).
+
+| Header | Offset | Typ | Bedeutung |
+|--------|--------|-----|-----------|
+| marker | 0 | u32 | „PIMU“ |
+| version | 4 | u8 | 1 |
+| sensors, odr | 5, 6 | u8 | Sensoren, Ratencode |
+| ranges | 7 | u8 | Messbereiche Beschleunigung und Drehrate |
+| seq | 8 | u32 | Sequenznummer, wie bei den Umwelt-Sektoren |
+| session, rec | 12, 14 | u16 | Sitzung, Nummer der Aufnahme |
+| clock_s, clock_frac | 16, 20 | u32, u16 | Logger-Zeit des ersten Werts, Bruchteil in 1/65536 s |
+| flags | 22 | u8 | `FIRST` (erster Sektor einer Aufnahme), `GAP` (Werte davor fehlen) |
+| freq_fine | 23 | i8 | Abgleichwert des Chips |
+| period_ns | 24 | u32 | Periode |
+| crc32 | 28 | u32 | über die Bytes 0 bis 27 |
+| count | 32 | u16 + crc8 | Zahl der Werte, geschrieben beim Schließen |
+| utc | 36 | u32 + crc8 | Unix-Zeit des ersten Werts, geschrieben, sobald die Zeit bekannt ist |
+
+`count` und `utc` werden später in gelöschte Bytes programmiert. Fehlt `count` (Neustart während einer Aufnahme), zählt `motion_count()` die Werte bis zum ersten gelöschten.
+Ein Ring enthält entweder nur Umwelt- oder nur Bewegungssektoren, sieht man vom Header ab, den `ring_clear()` schreibt.
+
+**Kapazität.** (4096 − 48) / 12 = 337 Messzeitpunkte je Sektor mit beiden Sensoren, 674 mit einem. Mal 390 Sektoren: **131 430** beziehungsweise **262 860**,
+bei 218 Hz mit beiden Sensoren etwa 10 Minuten. In Firmware 1.2.0 waren es 85 935 (255 Sektoren). Ist der Ring voll, wird wie bei Umwelt-Daten der älteste Sektor überschrieben,
+der Zustand meldet dann Bit 0 in Byte 28.
+
+### Auslesen einer Bewegungsaufnahme
+
+`0x06` mit der Nummer der Aufnahme (0 die neueste) startet `motionlog_dump()`. Wie bei `0x02` nur, solange eine Messung läuft.
+Je Messzeitpunkt ein Satz: float32 Zeit in s, dann die Werte in m/s² und °/s (28 Byte mit beiden Sensoren, 16 mit einem).
+Die Zeit zählt ab dem ersten noch gespeicherten Wert der Aufnahme, nicht ab dem Start der Messung: Ein float32 bei −86 400 s (eine Aufnahme von gestern)
+löst nur 8 ms auf, gröber als die 5 ms zwischen zwei Werten bei 200 Hz. Die Uhrzeit dieses ersten Werts steht im Zustand (Byte 20 bis 23).
+Die Pakete teilen sich den Puffer mit dem Umwelt-Abruf (`dump_out_*()` in `datalog.c`).
 
 ## Messungen am Board
 
@@ -372,6 +514,18 @@ Die Dauer eines einzelnen Schreibzugriffs und eines einzelnen Sektor-Löschens i
 - **Stromverbrauch** des Loggers.
 - Drift der Uhr (32-kHz-Quarz): nicht korrigiert, nicht gemessen.
 - Alles Übrige auf dieser Seite (BTHome, Übernahme der v1-Einstellungen, Deep Power Down des Flash) beschreibt den Code. Dafür liegt hier keine Messung vor.
+
+**Bewegungs-Logger, noch offen** (alles nur mit Board):
+
+- **Löschzeit messen:** Dauer von Sektor-Löschen (4 KB) und Seiten-Programmieren des AT25FF161A, typisch und maximal, mit `k_cycle_get_32()` um
+  `flash_area_erase()`/`flash_area_write()` in einem Testbuild. Davon hängen Watermark und Zahl der Blöcke ab und ob bei 208 Hz mit beiden Sensoren Lücken entstehen.
+  Höhere Raten als 208 Hz erst danach erwägen.
+- **Unit-Tests** `motionlog_record`, `motionlog_sm`, `lsm6dsr_fifo` am Board laufen lassen (`tests/unit/run_on_board.py`).
+- **Ring-Test** mit Flash-Simulator (Scan nach Reset, Ring voll, `ring_clear()`, beschädigter Header, gemischte Sektorarten): nicht geschrieben.
+- **BLE-Tests:** `test_motionlog.py` und `run_all.py --fast`; dazu Reset während einer Aufnahme, Auto-Stopp, Wechsel der Betriebsart,
+  **Ringüberlauf** (mehr als 10 min bei 208 Hz), **Strom** während und nach einer Aufnahme, `Motion_Datalog.phyphox` in der App,
+  alte Experimente gegenprüfen; `test_lsm6dsr.py` muss mit dem Einschwingen in Live-Messungen weiter bestehen.
+- **Release:** `app/VERSION` prüfen, Build-Ordner löschen, komplett neu bauen, `version_MCUBOOT` im Manifest prüfen, CLAUDE.md nachziehen.
 
 ## BTHome
 
@@ -401,7 +555,11 @@ Der Logger schreibt nur nach einem Intervall und pausiert, solange ein Handy ver
 ## Wo im Code?
 
 - [app/src/datalog/](../../app/src/datalog/) – Modul
-- [app/src/datalog/datalog.c](../../app/src/datalog/datalog.c) – Ring (`ring_*`, `segment_begin()`, `log_append()`), Logger-Zeit (`logger_now()`), Echtzeit (`sync_work_handler()`), `tick_work_handler()`, `dump()`, `cmd_work_handler()`, `datalog_validate_cmd()`, `cfg_import_v1()`
+- [app/src/datalog/datalog.c](../../app/src/datalog/datalog.c) – Echtzeit (`sync_work_handler()`), `cmd_work_handler()`, `datalog_validate_cmd()`, `datalog_state_encode()`, `cfg_import_v1()`, `dump_out_*()`
+- [app/src/datalog/ring.c](../../app/src/datalog/ring.c) – Ring (`ring_*`, `ring_scan()`, `motion_count()`), Logger-Zeit (`logger_now()`)
+- [app/src/datalog/envlog.c](../../app/src/datalog/envlog.c) – `segment_begin()`, `log_append()`, `ring_clear()`, `tick_work_handler()`, `envlog_dump()`
+- [app/src/datalog/motionlog.c](../../app/src/datalog/motionlog.c) – `block_in()`, `open_sector()`, `write_header()`, `motionlog_summary_update()`, `motionlog_dump()`
+- [app/src/sensors/lsm6dsr/lsm6dsr.c](../../app/src/sensors/lsm6dsr/lsm6dsr.c) – `log_begin()`, `log_drain()`, `log_finish()` (FIFO-Seite der Bewegungsaufnahme)
 - [app/src/ble/gatt.c](../../app/src/ble/gatt.c) – `datalog_cfg_read()`, `datalog_cfg_write()`, `ble_gatt_notify()` und `run_ctrl_write()` (veröffentlicht die Echtzeit auf `time_sync_chan`)
 - [app/src/ble/bthome.c](../../app/src/ble/bthome.c) – BTHome-Nutzlast
 - [app/src/app/app_sm.c](../../app/src/app/app_sm.c) – BTHome-Burst im Zustandsautomaten
