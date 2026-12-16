@@ -1,7 +1,8 @@
 # STCC4 (CO₂)
 
-!!! warning "Nicht auf Hardware getestet"
-    Diese Seite beschreibt den Code. Die Firmware v2 ist auf keinem Gerät gelaufen.
+!!! note "Stand am Gerät"
+    Am Board A50: BLE-Test `stcc4`. Hardware-Check (`tests/ble/hwcheck.py`, November 2026): Messung an 43,
+    Nachkalibrierung (`hw-co2cal`) an 42 Boards bestanden.
 
 ## Aufgabe
 
@@ -46,7 +47,9 @@ Laut Code geht der Sensor in den Schlafmodus (`STCC4_MODE_SLEEP`), wenn nicht ge
 macht eine Einzelmessung (laut Kommentar 0,5 s) und legt ihn wieder schlafen.
 
 !!! note "Noch offen"
-    Nicht auf Hardware getestet, Stromverbrauch nicht gemessen.
+    Gemessen ist der Strom im Dauerbetrieb: 929 µA im Mittel bei 1 s Intervall, etwa 3,4 mA je Messung
+    ([Energie](../energie.md)). Der Strom der Einzelmessung für den Datalogger ist nur zusammen mit den anderen
+    Sensoren gemessen (etwa 0,9 mC je Datensatz, fast alles STCC4).
 
 ## Wo im Code?
 

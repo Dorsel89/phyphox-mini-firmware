@@ -1,9 +1,10 @@
 # Bauen und Flashen
 
-!!! warning "Stand: gebaut mit NCS v3.4.2, nicht auf Hardware getestet"
+!!! note "Stand: NCS v3.4.2"
     `west.yml` pinnt NCS v3.4.2, und die Firmware baut damit, auch mit Bootloader. Mit v3.3.0 baut der Quellbaum
-    nicht mehr. Die Firmware ist auf keinem Gerät gelaufen, und es wurde noch kein Update über Bluetooth versucht.
-    Die Images sind mit dem öffentlichen MCUboot-Entwicklungsschlüssel signiert und dürfen nicht ausgeliefert werden.
+    nicht mehr. Ohne Angabe eines Schlüssels signiert der Build mit dem öffentlichen MCUboot-Entwicklungsschlüssel;
+    solche Images dürfen nicht ausgeliefert werden. Für ein Release den eigenen Schlüssel angeben, siehe
+    [Signierschlüssel](module/fota.md#signierschlussel).
 
 ## Voraussetzungen
 
@@ -91,7 +92,7 @@ Diese Variante steht als Kommentar in [west.yml](../west.yml):
 
 ```bash
 mkdir phyphox-mini-ws && cd phyphox-mini-ws
-git clone -b v2 https://github.com/Dorsel89/phyphox-mini-firmware
+git clone https://github.com/Dorsel89/phyphox-mini-firmware
 west init -l phyphox-mini-firmware
 west update
 west build -b phyfob/nrf52832 --sysbuild phyphox-mini-firmware/app
@@ -108,9 +109,9 @@ west build -b phyfob/nrf52832 --sysbuild phyphox-mini-firmware/app
 
 ## Flashen
 
-!!! warning "Nicht auf Hardware getestet"
-    Das Skript unten ist nach der Dokumentation von `nrfjprog` geschrieben und nur im Probelauf
-    (`--dry-run`) gelaufen. Zuerst an einem einzelnen Board ausprobieren.
+!!! note "Erprobt"
+    Mit dem Skript unten wurden im November 2026 56 Boards auf 2.0.0 geflasht, die meisten davon neu
+    (mit `--serial`). Protokoll: [tools/flash_v2_history.csv](../tools/flash_v2_history.csv).
 
 Das Flash-Layout von v2 unterscheidet sich von v1 (Kommentar in
 [phyfob.dts](../boards/phyphox/phyfob/phyfob.dts)), ebenso Bootloader und Signatur. Ein Gerät mit v1
@@ -141,7 +142,7 @@ Das Skript arbeitet je Board diese Schritte ab und bricht beim ersten Fehler ab:
 4. Mit `--serial` schreibt es die Seriennummer, wenn das Board noch keine hat. Eine vorhandene
    Seriennummer ändert es nicht. Die Seriennummer besteht aus ein oder zwei Buchstaben und einer
    zweistelligen Nummer (`A19` → `0x00410013`, `AB19` → `0x41420013`). Zwei Buchstaben zeigt erst die
-   Firmware v2 an; v1 (und `flash.bat`) kennt nur einen Buchstaben und ließe den ersten weg.
+   Firmware v2 an; v1 (und ihr `flash.bat`) kennt nur einen Buchstaben und ließe den ersten weg.
 5. Es liest das UICR noch einmal und vergleicht es mit Schritt 1.
 6. Es löst einen Reset aus. Ohne ihn bliebe das Board stehen, weil `nrfjprog` die CPU für
    Speicherzugriffe anhält.
@@ -156,8 +157,9 @@ Was beim Umstieg von v1 verloren geht oder liegen bleibt:
 - Das **Datalog** von v1 ist danach nicht mehr auslesbar. Vorher mit `Datalog_Readout` sichern.
 - Ein **eigener Name** aus v1 steht im UICR und gilt in v2 weiter, bis in v2 ein neuer gesetzt wird.
 - Das **externe Flash** ist per Kabel nicht erreichbar. Die alten Daten von v1 liegen beim ersten
-  Start von v2 noch dort. Ob v2 damit sauber umgeht (Settings, Datalog, Update-Slot), ist nicht
-  ausprobiert.
+  Start von v2 noch dort. Board W04 lief vorher mit 1.1.3 und hat nach dem Umstieg den Hardware-Check
+  mit v2 bestanden (ohne Flash-Test). Gezielt geprüft, wie v2 mit den Altdaten umgeht (Settings,
+  Datalog, Update-Slot), ist nicht.
 
 ### Ohne Bootloader (Entwicklung)
 

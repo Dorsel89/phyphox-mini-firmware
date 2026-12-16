@@ -1,31 +1,33 @@
 # Experimente
 
 Die phyphox-Experimente für das phyphox:mini liegen im Experimente-Repository
-`Dorsel89/phyphox-mini-experiments` (Branch `renaming`, für v2 ist ein Branch `v2` vorgesehen).
+`Dorsel89/phyphox-mini-experiments`: für die Firmware v2 im Branch `rework`, für v1 im Branch `main`.
 Sie sind der wichtigste **Kompatibilitätstest** der Firmware v2: Sie schreiben feste Hex-Konfigurationen
 (zum Beispiel `cddf1002` = `010A0101012800`) und teilweise Verbindungsparameter über `cddf1022`.
 Jedes Experiment muss deshalb mit v2 am echten Gerät laufen.
 
 ## Checkliste
 
-Die Liste stammt aus dem Arbeitsplan (Abschnitt 0). Ein Haken bedeutet: mit der Firmware v2 am Gerät getestet.
-Bisher wurde **nichts** getestet.
+Ein Haken bedeutet: mit der Firmware v2 am Gerät in der phyphox-App getestet (Board A50, phyphox 1.3.0-beta2 auf
+Android, 13.11.2026, Protokoll in `tests/phyphox_app/STAND_2026-11-13.md`). Dort stehen auch die Experimente aus
+`fehlvorstellungen/`; eine Inkompatibilität mit v2 wurde nicht gefunden. Offen sind die Experimente, die zwei
+Geräte brauchen oder auf das Board schreiben.
 
 | Experiment | benötigte Sensoren | mit v2 getestet |
 |------------|--------------------|-----------------|
-| `BMP581_Pressure` | BMP581 | [ ] |
+| `BMP581_Pressure` | BMP581 | [x] |
 | `Pressure_2_Sensors` | BMP581 (zwei Geräte gleichzeitig) | [ ] |
-| `IMU_lsm6dsr_float` | LSM6DSR | [ ] |
-| `IMU_lsm6dsr_int` | LSM6DSR | [ ] |
-| `IMU_lsm6dsr_int_FFT` | LSM6DSR | [ ] |
-| `IMU_lsm6dsr_int_ios` | LSM6DSR | [ ] |
-| `Earth_Rotation_LSM6DSR` | LSM6DSR | [ ] |
+| `IMU_lsm6dsr_float` | LSM6DSR | [x] |
+| `IMU_lsm6dsr_int` | LSM6DSR | [x] |
+| `IMU_lsm6dsr_int_FFT` | LSM6DSR | [x] |
+| `IMU_lsm6dsr_int_ios` | LSM6DSR | [x] |
+| `Earth_Rotation_LSM6DSR` | LSM6DSR | [x] (14 s, nicht der ganze 210-s-Ablauf) |
 | `frisbee` | LSM6DSR | [ ] |
 | `Coupled_Pendulum_2x` | LSM6DSR (zwei Geräte gleichzeitig) | [ ] |
-| `HDC_Temperature_Humidity` | HDC1080 | [ ] |
-| `STCC4` | STCC4 | [ ] |
+| `HDC_Temperature_Humidity` | HDC1080 | [x] |
+| `STCC4` | STCC4 | [x] |
 | `STCC4_Calibration` | STCC4 | [ ] |
-| `Temp_Humidity_Pressure_Co2` | HDC1080, BMP581, STCC4 (gleichzeitig) | [ ] |
+| `Temp_Humidity_Pressure_Co2` | HDC1080, BMP581, STCC4 (gleichzeitig) | [x] |
 | `Datalog_Config` | Datalogger (`cddf1010/1011`) | [ ] |
 | `Datalog_Readout` | Datalogger (`cddf1010/1011`) | [ ] |
 | `Set_Device_Name` | Geräteeinstellungen (`cddf1022`) | [ ] |
@@ -36,7 +38,7 @@ Zuordnung der Characteristics: [BLE-Schnittstelle](ble-schnittstelle.md).
 ## Worauf bei v2 zu achten ist
 
 - **Datalogger:** Der Datalogger ist umgesetzt ([Datalogger](module/datalog.md)). `Datalog_Config` und `Datalog_Readout`
-  sind mit v2 noch nicht in der phyphox-App ausprobiert.
+  sind mit v2 noch nicht in der phyphox-App ausprobiert (die BLE-Tests in `tests/ble/` decken das Protokoll ab).
 - **Gerätename:** `Set_Device_Name` schreibt im Branch `rework` den neuen Befehl `0x03` (vier Zeichen in normaler Reihenfolge,
   druckbares ASCII; „Zurücksetzen“ schreibt `0x03` ohne Zeichen). Das Gerät startet dabei nicht mehr neu, der Name erscheint nach dem
   Trennen im Advertising ([Bluetooth](module/ble.md)). Firmware v1 kennt `0x03` nicht – für v1-Boards das Experiment aus `main` nehmen.
@@ -63,4 +65,3 @@ Standardmäßig sucht es die Experimente in `../phyphox_phyfob_experiments` nebe
 
 - [tools/check_experiments.py](../tools/check_experiments.py), [tools/README.md](../tools/README.md) – automatische Prüfung
 - [phyfob-interface.yaml](../phyfob-interface.yaml) – Schnittstelle, gegen die geprüft wird
-- [phyphox-mini-firmware-v2-plan.md](../phyphox-mini-firmware-v2-plan.md) – Plan, Schritte H0 bis H2

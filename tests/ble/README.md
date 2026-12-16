@@ -13,10 +13,9 @@
 Automatische Tests für die BLE-Schnittstelle eines phyphox:mini. Jeder Sensor
 hat ein eigenes Skript, `run_all.py` fasst alles in einem Durchlauf zusammen.
 
-**Diese Suite testet nur Firmware v2** (Ordner `app/`). Die Suite für v1 liegt
-auf dem Branch `main` (`tests/`). Ihre Messwerte (`tests/results/`) bleiben dort
-als v1-Protokoll liegen; die Suite hier schreibt nach `tests/ble/results/`,
-damit sich v1- und v2-Daten nie vermischen.
+**Diese Suite testet nur Firmware v2** (Ordner `app/`). Die Suite für v1 und
+ihre Messwerte (`tests/results/`) liegen im Tag `v1.2.0`; die Suite hier
+schreibt nach `tests/ble/results/`.
 
 Neben Bestanden/Durchgefallen schreibt jeder Test **benannte Messwerte** in eine
 fortlaufende Sammeldatei. Dadurch lässt sich dasselbe Board in einem Jahr erneut

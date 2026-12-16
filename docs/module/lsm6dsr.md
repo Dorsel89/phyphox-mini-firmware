@@ -1,7 +1,8 @@
 # LSM6DSR (Beschleunigung, Drehrate)
 
-!!! warning "Nicht auf Hardware getestet"
-    Diese Seite beschreibt den Code. Die Firmware v2 ist auf keinem Gerät gelaufen.
+!!! note "Stand am Gerät"
+    Am Board A50: BLE-Test `lsm6dsr` 34/34, Zeitstempel gegen die PC-Uhr geprüft. Hardware-Check
+    (`tests/ble/hwcheck.py`, November 2026): 44 von 45 Boards bestanden.
 
 ## Aufgabe
 

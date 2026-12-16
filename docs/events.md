@@ -77,9 +77,9 @@ Die Folge: Ein langsamer Listener bremst den Absender. Deshalb gilt für neue Li
 Der Absender wartet höchstens `PHYFOB_PUB_TIMEOUT` (100 ms), falls der Kanal gerade belegt ist.
 
 !!! note "Noch offen"
-    Der Arbeitsplan (Schritt B1) verlangt, zu prüfen, ob zbus für die höchsten LSM6DSR-Datenraten geeignet ist oder
-    ein direkter Ringpuffer besser wäre, und die Entscheidung zu dokumentieren. Das Ergebnis steht noch nicht
-    fest. Das Modul `lsm6dsr.c` ist geschrieben, aber nicht auf Hardware geprüft.
+    Nicht entschieden ist, ob zbus für die höchsten LSM6DSR-Datenraten geeignet ist oder ein direkter Ringpuffer
+    besser wäre. Am Gerät bestand der LSM6DSR-Test bis 6667 Hz; in einem von drei Läufen kamen 3332 und 6667 Hz
+    aber nur mit rund 2400 Hz an. Die Ursache ist offen.
 
 ## Wo im Code?
 

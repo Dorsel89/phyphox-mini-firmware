@@ -128,7 +128,7 @@ void datalog_state_encode(uint8_t *out, const struct datalog_state *st)
 	sys_put_le32(st->duration_ms, &out[24]);
 	out[28] = st->flags;
 	sys_put_le32(st->period_ns, &out[29]);
-	/* new in 2.0.0 */
+	/* new in 2.1.0 */
 	sys_put_le32(st->capacity, &out[33]);
 }
 

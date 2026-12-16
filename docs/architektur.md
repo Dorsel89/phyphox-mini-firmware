@@ -99,9 +99,9 @@ phyphox-mini-firmware/
 └── docs/                     diese Dokumentation
 ```
 
-!!! note "Altlasten im Wurzelordner"
-    Dateien der Firmware v1 (`src/`, `prj*.conf`, `CMakeLists.txt`, `Kconfig`, `sysbuild*`, `pm_static.yml`,
-    `flash.bat`) liegen noch im Wurzelordner. v2 benutzt sie nicht mehr (Stand laut Arbeitsplan).
+!!! note "Firmware v1"
+    Die Firmware v1 (`src/`, `prj_3v3.conf`, `pm_static.yml`, `flash.bat` …) ist aus diesem Stand entfernt.
+    Sie liegt im Tag `v1.2.0`.
 
 Jedes Modul hat einen eigenen Ordner mit `CMakeLists.txt` und `Kconfig`. Header werden als
 `"<modul>/<header>.h"` eingebunden (`target_include_directories(app PRIVATE src)` in

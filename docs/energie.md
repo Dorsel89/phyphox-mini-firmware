@@ -1,6 +1,6 @@
 # Energie
 
-Das Gerät läuft von einer Knopfzelle (CR2032, laut Plan etwa 220 mAh). Der Stromverbrauch im Ruhezustand
+Das Gerät läuft von einer Knopfzelle (CR2032, etwa 220 mAh). Der Stromverbrauch im Ruhezustand
 entscheidet über die Laufzeit. Das Ziel der v2 ist, in **keinem Zustand schlechter als v1** zu sein, und bei
 aktiver Messung besser.
 
@@ -15,14 +15,14 @@ größtenteils noch leer. Bekannt sind frühere Messungen:
 | Advertising, 2 s Intervall (Mittel) | ca. 12,7 µA | frühere Messung, laut Baseline mit PPK2 zu bestätigen |
 
 !!! warning "Widerspruch in den Quellen"
-    Der Arbeitsplan nennt für v1 „Idle 7,8 µA“ und „Mittel bei 2 s Advertising 12,7 µA“. Die Baseline und die
-    Projektnotizen nennen 5,5 µA für „Power Down“. Ob „Idle“ und „Power Down“ derselbe Zustand sind, geht aus den
+    Frühere Projektnotizen nennen für v1 „Idle 7,8 µA“ und „Mittel bei 2 s Advertising 12,7 µA“. Die Baseline und andere
+    Notizen nennen 5,5 µA für „Power Down“. Ob „Idle“ und „Power Down“ derselbe Zustand sind, geht aus den
     Quellen nicht hervor. Das klärt die PPK2-Messung.
 
 ## Messwerte v2 (2026-11-13)
 
 Board A50, Firmware 2.0.0 (`build_v2_fota`), PPK2 als Amperemeter, 2,994 V an VIN, J-Link abgezogen. Windows-PC als
-Gegenstelle. Alle Zustände in einem Durchgang ohne Neustart dazwischen, je 60 s (Advertising 120 s). Rohwerte:
+Gegenstelle. Alle Zustände in einem Durchgang ohne Neustart dazwischen, je 60 s (Advertising 120 s). Rohwerte (lokal, nicht im Repo):
 `tools/power/results/summary.csv`.
 
 | Zustand | Mittel | Median | Bemerkung |
@@ -45,7 +45,7 @@ Abgeleitet (gerechnet, nicht gemessen):
 - Advertising im Ruhezustand ist mit 12,8 µA gleich dem früheren v1-Wert (12,7 µA, nicht mit PPK2 gemessen).
 
 !!! note "Noch offen"
-    Die v1-Firmware ist nicht mit dem PPK2 nachgemessen, die Tabelle v1 gegen v2 (Plan, Schritt F2) gibt es also nur
+    Die v1-Firmware ist nicht mit dem PPK2 nachgemessen, den Vergleich v1 gegen v2 gibt es also nur
     für das Advertising. Mögliche Einsparungen, nicht umgesetzt: LSM6DSR bei niedrigen Raten im Low-Power- bzw.
     Normal-Modus statt High-Performance; BMP581 nicht im Continuous-Modus, sondern mit einer festen, kleineren Rate.
     Gemessen mit Windows als Gegenstelle; mit Handys können die Verbindungsparameter und damit „verbunden“ anders ausfallen.
@@ -75,11 +75,11 @@ Das sind die **gesetzten Maßnahmen**, nicht gemessene Einsparungen:
 | Verbindungsparameter aus der Sensorlast, Peripheral Latency 9 im entspannten Fall | [device_settings.c](../app/src/ble/device_settings.c) |
 | Sensoren aus, sobald die Verbindung endet | [sensor_common.c](../app/src/sensors/sensor_common.c) |
 
-Dazu kommt die Regel des Plans: keine Polling-Schleifen, nur Interrupts und Work Items, keine dauerhaft laufenden Timer im Ruhezustand.
+Dazu kommt die Regel: keine Polling-Schleifen, nur Interrupts und Work Items, keine dauerhaft laufenden Timer im Ruhezustand.
 
 !!! note "Noch offen"
     Ob die Geräte (Sensoren, externer Flash, Busse) tatsächlich in den Ruhezustand gehen, wenn nicht gemessen wird, ist nicht
-    geprüft. Ebenso nicht festgelegt: die TX-Leistung des Advertisings (Plan, Schritt F1: Reichweite gegen Strom abwägen).
+    geprüft. Ebenso nicht festgelegt: die TX-Leistung des Advertisings (Reichweite gegen Strom abwägen).
     Wie viel jede Maßnahme spart, ist nicht gemessen.
 
 ## Wo im Code?

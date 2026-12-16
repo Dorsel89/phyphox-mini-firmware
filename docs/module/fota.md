@@ -1,14 +1,15 @@
 # FOTA (Firmware-Update per Funk)
 
-!!! warning "Nicht auf Hardware getestet"
-    Diese Seite beschreibt den Code. Die Firmware v2 ist auf keinem Gerät gelaufen, und **kein einziges Update
-    wurde ausprobiert**. Gesichert ist nur: Bootloader und Anwendung lassen sich zusammen bauen.
+!!! note "Getestet"
+    An Board A50 (November 2026): Update per Funk 2.0.0 → 2.0.1, Rückfall auf das alte Image, wenn sich das neue
+    nicht bestätigt, und Sperre des Uploads während einer laufenden Messung. Diese Tests liefen noch mit dem
+    Entwicklungsschlüssel. Seit dem 13.11. werden alle Boards mit dem eigenen Schlüssel geflasht.
 
 !!! danger "Entwicklungsschlüssel"
-    Der Build signiert die Images mit dem Schlüssel, der MCUboot beiliegt. Dieser Schlüssel ist öffentlich: Jeder kann
-    damit ein Image signieren, das das Gerät annimmt. **Solche Images dürfen nicht ausgeliefert werden.** Der Schlüssel
-    steckt im Bootloader und lässt sich später nur per Kabel (SWD) tauschen. Vor dem ersten Ausrollen von v2 braucht es
-    deshalb einen eigenen Schlüssel, siehe [Signierschlüssel](#signierschlussel).
+    Ohne Angabe eines Schlüssels signiert der Build mit dem Schlüssel, der MCUboot beiliegt. Dieser Schlüssel ist
+    öffentlich: Jeder kann damit ein Image signieren, das das Gerät annimmt. **Solche Images dürfen nicht ausgeliefert
+    werden.** Der Schlüssel steckt im Bootloader und lässt sich später nur per Kabel (SWD) tauschen. Releases deshalb
+    immer mit dem eigenen Schlüssel bauen, siehe [Signierschlüssel](#signierschlussel).
 
 ## Aufgabe
 
@@ -50,7 +51,7 @@ ist für ein weiteres Update erreichbar. Danach prüft `confirm_work_handler()`:
 !!! note "Noch offen: Was tun bei defektem Sensor?"
     Mit der Sensor-Bedingung kann ein Gerät, dem ein Sensor fehlt oder dessen Sensor defekt ist, **kein Update mehr
     behalten**: Jede neue Firmware wird beim nächsten Reset wieder ersetzt. Das Gerät bleibt benutzbar, aber auf dem
-    alten Stand. Ob das gewollt ist, ist eine offene Entscheidung (siehe Arbeitsplan). Abschalten:
+    alten Stand. Ob das gewollt ist, ist noch nicht entschieden. Abschalten:
     `CONFIG_PHYFOB_FOTA_CONFIRM_NEEDS_SENSORS=n`.
 
 ## Wann ein Upload abgelehnt wird
@@ -175,11 +176,9 @@ müssen einmal per Kabel neu geflasht werden.
 
 ## Was noch fehlt
 
-- jeder Test am Gerät: Upload, Tausch, Selbsttest, Rückfall bei einem absichtlich defekten Image,
-- Test der [Update-Anleitung](../firmware-update.md) (Handy und PC); sie ist geschrieben, aber nicht ausprobiert,
-- Test des Flash-Skripts für den einmaligen Umstieg von v1 per Kabel
-  ([Flashen](../bauen-und-flashen.md#flashen)); es ist geschrieben, aber nur im Probelauf gelaufen,
-- ein Update per Funk mit dem eigenen Schlüssel (bisher nur mit dem Entwicklungsschlüssel ausprobiert).
+- ein Update per Funk mit dem eigenen Schlüssel (bisher nur mit dem Entwicklungsschlüssel ausprobiert),
+- Test der [Update-Anleitung](../firmware-update.md) mit dem Handy (nRF Connect Device Manager),
+- Test der Upload-Sperre bei schwacher Batterie.
 
 ## Wo im Code?
 

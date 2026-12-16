@@ -1,10 +1,10 @@
 # Firmware-Update (Anleitung)
 
-!!! warning "Nicht auf Hardware getestet"
-    Diese Anleitung ist aus dem Code und aus der Dokumentation der Werkzeuge abgeleitet. Die Firmware v2 ist auf
-    keinem Gerät gelaufen, und **kein einziges Update wurde ausprobiert.** Menünamen, Wartezeiten und Meldungen
-    können in der Praxis anders aussehen. Wer das Update zum ersten Mal ausführt, sollte ein Board nehmen, das
-    er notfalls per Kabel neu flashen kann.
+!!! warning "Teilweise erprobt"
+    Das Update per Funk lief an Board A50 vom PC aus (`tools/fota_update.py`, 2.0.0 → 2.0.1, auch der Rückfall
+    bei unbestätigtem Image). Die Wege mit dem Handy und mit `smpmgr` sind aus der Dokumentation der Werkzeuge
+    abgeleitet und nicht ausprobiert: Menünamen, Wartezeiten und Meldungen können anders aussehen. Wer einen
+    dieser Wege zum ersten Mal geht, sollte ein Board nehmen, das er notfalls per Kabel neu flashen kann.
 
 Diese Seite zeigt, wie man ein phyphox:mini, auf dem schon die Firmware v2 läuft, per Bluetooth aktualisiert.
 Wie der Mechanismus dahinter funktioniert (MCUboot, Tausch der Slots, Selbsttest), steht in
@@ -17,9 +17,11 @@ Wie der Mechanismus dahinter funktioniert (MCUboot, Tausch der Slots, Selbsttest
 - ein Board mit Firmware v2 und genug Batterie,
 - ein Handy mit der App **nRF Connect Device Manager** oder einen PC mit Bluetooth und `smpmgr`.
 
-!!! danger "Entwicklungsschlüssel"
-    Solange kein eigener Signierschlüssel eingerichtet ist, sind alle Images mit dem öffentlichen Standardschlüssel
-    signiert. Solche Images nicht verteilen, siehe [Signierschlüssel](module/fota.md#signierschlussel).
+!!! danger "Signierschlüssel"
+    Das Image muss mit demselben Schlüssel signiert sein wie der Bootloader auf dem Board, sonst lehnt das Board es
+    ab. Ausgelieferte Images sind mit dem eigenen Schlüssel signiert; ein Build ohne Schlüsselangabe nimmt den
+    öffentlichen Entwicklungsschlüssel und darf nicht verteilt werden, siehe
+    [Signierschlüssel](module/fota.md#signierschlussel).
 
 !!! warning "Boards mit Firmware v1"
     Ein Board, auf dem noch v1 läuft, lässt sich **nicht** per Bluetooth auf v2 bringen: Flash-Layout und Signatur

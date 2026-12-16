@@ -1,7 +1,8 @@
 # Power (Batterie)
 
-!!! warning "Nicht auf Hardware getestet"
-    Diese Seite beschreibt den Code. Die Firmware v2 ist auf keinem Gerät gelaufen.
+!!! note "Stand am Gerät"
+    Unit-Test `battery` 5/5 am Board. Hardware-Check (`tests/ble/hwcheck.py`, November 2026): Ladezustand an 45
+    Boards gelesen und plausibel.
 
 ## Aufgabe
 

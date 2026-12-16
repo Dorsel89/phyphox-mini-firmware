@@ -9,7 +9,7 @@
 |  |  |
 |---|---|
 | Spezifikation (`spec_version`) | 1 |
-| Firmware-Stand der Beschreibung (`firmware_version`) | 2.0.0 |
+| Firmware-Stand der Beschreibung (`firmware_version`) | 2.1.0 |
 
 ## Gerät und Konventionen {#allgemein}
 
@@ -71,7 +71,7 @@ Framing-Regel: `frame_count = notification_length / frame.size_bytes`
 | `sensor_data` | `cddf1100-30f7-4671-8b43-5e40ba53514a` | Primary service carrying all sensor data and per-sensor configuration, the datalog characteristics, the device info (cddf1021) and the device settings (cddf1022). |
 | `run_control` | `cddf0001-30f7-4671-8b43-5e40ba53514a` | Experiment start/stop control. |
 | `battery` | `0000180f-0000-1000-8000-00805f9b34fb` | Standard Battery Service, measured coin cell level in percent. |
-| `device_information` | `0000180a-0000-1000-8000-00805f9b34fb` | Standard Device Information Service. Firmware Revision String (0x2A26) carries the app version from the VERSION file, e.g. "2.0.0+0". Manufacturer Name String (0x2A29) is "phyphox:tools", Model Number String (0x2A24) is "mini". |
+| `device_information` | `0000180a-0000-1000-8000-00805f9b34fb` | Standard Device Information Service. Firmware Revision String (0x2A26) carries the app version from the VERSION file, e.g. "2.1.0+0". Manufacturer Name String (0x2A29) is "phyphox:tools", Model Number String (0x2A24) is "mini". |
 
 ## Sensoren {#sensoren}
 
@@ -528,7 +528,7 @@ A command frame, written as a single write of 4 bytes, 7 for 0x05 (this is what 
 
 **Lesen**
 
-The configuration actually in effect, including settings restored from flash after a battery change, and the state of the motion logger. A device that was never configured logs all sensors every 300 s. 37 bytes: bytes 0-4 as in firmware 1.1.x, 5-32 as in 1.2.0, 33-36 new in 2.0.0. A client that reads fewer bytes (ATT MTU 23 without a long read) gets the first 22.
+The configuration actually in effect, including settings restored from flash after a battery change, and the state of the motion logger. A device that was never configured logs all sensors every 300 s. 37 bytes: bytes 0-4 as in firmware 1.1.x, 5-32 as in 1.2.0, 33-36 new in 2.1.0. A client that reads fewer bytes (ATT MTU 23 without a long read) gets the first 22.
 
 | Feld | Offset | Typ | Einheit | Bytes | Bedeutung |
 |---|---|---|---|---|---|

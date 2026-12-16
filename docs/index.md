@@ -6,13 +6,21 @@ Drehrate, Luftdruck, Temperatur, Luftfeuchtigkeit und CO₂ und schickt die Wert
 Bluetooth LE an die Smartphone-App **phyphox**. Einsatz ist der Unterricht (MINT).
 
 !!! note "Stand"
-    Die Firmware v2 ist ein Umbau der Firmware v1 (Version 1.1.3). Sie liegt im Branch
-    `rework`. Getestet ist sie bisher an **einem Board** (A50, November 2026): mit den BLE-Tests in
-    `tests/ble/`, den Unit-Tests am Board und einem Update über Bluetooth. Was genau gelaufen ist und was
-    nicht, steht im Arbeitsplan (`phyphox-mini-firmware-v2-plan.md`). Nicht geprüft sind unter anderem der
-    Stromverbrauch und die Experimente in der phyphox-App. Wo eine Seite keine Messung nennt, beschreibt
-    sie den Code, nicht gemessenes Verhalten. Gebaut wird mit NCS v3.4.2 (die Version in `west.yml`,
-    installiert unter `C:/ncs/v3.4.2`).
+    Die Firmware v2 ist ein Umbau der Firmware v1 (ausgehend von Version 1.1.3). Die letzte v1 ist 1.2.0
+    (Tag `v1.2.0`). Von v1 auf v2 geht es nur einmal per Kabel, siehe [Bauen und Flashen](bauen-und-flashen.md#flashen).
+
+    Getestet (November 2026):
+
+    - 56 Boards per Kabel auf 2.0.0 geflasht (`tools/flash_v2.py`, Protokoll `tools/flash_v2_history.csv`),
+      seit dem 13.11. mit dem eigenen Signierschlüssel;
+    - Hardware-Check an 45 dieser Boards (`tests/ble/hwcheck.py`, Ergebnisse in `tests/ble/results/`);
+    - BLE-Tests in `tests/ble/` und Unit-Tests am Board A50;
+    - Update über Bluetooth 2.0.0 → 2.0.1 und Rückfall bei unbestätigtem Image an A50;
+    - Stromverbrauch mit dem PPK2 an A50 ([Energie](energie.md));
+    - Experimente in der phyphox-App an A50 (`tests/phyphox_app/STAND_2026-11-13.md`).
+
+    Wo eine Seite keine Messung nennt, beschreibt sie den Code, nicht gemessenes Verhalten. Gebaut wird mit
+    NCS v3.4.2 (die Version in `west.yml`, installiert unter `C:/ncs/v3.4.2`).
 
 ## Das Gerät
 
@@ -41,8 +49,8 @@ zum Beispiel `phyphox:mini A19` oder `phyphox:mini AB19`.
 - **BTHome:** Sensorwerte im Advertising, damit z. B. Home Assistant sie ohne Verbindung
   liest ([Bluetooth](module/ble.md)).
 - **Update per Funk (FOTA):** MCUboot + MCUmgr/SMP ([FOTA](module/fota.md)). Der Code liegt in `app/src/fota/`, der Build mit Bootloader
-  ist möglich. Die Images sind mit dem öffentlichen MCUboot-Entwicklungsschlüssel signiert und dürfen nicht
-  ausgeliefert werden.
+  ist möglich. Ausgelieferte Images müssen mit dem eigenen Signierschlüssel gebaut werden, ohne ihn signiert
+  der Build mit dem öffentlichen MCUboot-Entwicklungsschlüssel ([Signierschlüssel](module/fota.md#signierschlussel)).
 - **Energie sparen:** Das Gerät läuft von einer Knopfzelle ([Energie](energie.md)).
 
 Die Firmware ist **ereignisgetrieben**: Module rufen sich nicht gegenseitig auf, sondern
@@ -69,4 +77,3 @@ Die API-Referenz aus den Code-Kommentaren (Doxygen) liegt nach dem Bau der Doku 
 | Board-Definition (Devicetree) | [boards/phyphox/phyfob/](../boards/phyphox/phyfob/) |
 | Eigene Treiber | [drivers/](../drivers/) |
 | BLE-Beschreibung (maschinenlesbar) | [phyfob-interface.yaml](../phyfob-interface.yaml) |
-| Arbeitsplan v2 | [phyphox-mini-firmware-v2-plan.md](../phyphox-mini-firmware-v2-plan.md) |

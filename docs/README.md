@@ -31,5 +31,6 @@ Zum Ansehen beim Schreiben: `mkdocs serve` (die API-Referenz fehlt dann).
 
 Die Veröffentlichung auf GitHub Pages geschieht in der CI, nicht von Hand.
 
-!!! note "Noch offen"
-    Der CI-Workflow (`.github/workflows/`) existiert noch nicht (Plan, Schritt A4).
+Zuständig ist der Job `deploy-docs` in [.github/workflows/ci.yml](../.github/workflows/ci.yml). Er veröffentlicht
+bei jedem Push auf `main`. In den Einstellungen des Repositories muss dafür unter **Settings → Pages** als Quelle
+„GitHub Actions“ gewählt sein.

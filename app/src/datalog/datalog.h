@@ -83,7 +83,7 @@ struct datalog_state {
  * @brief Encode the state as a read of cddf1011 returns it.
  *
  * Bytes 0-4 as in v1, 5-32 as in firmware 1.2.0, 33-36 the capacity (new
- * in 2.0.0). Little endian.
+ * in 2.1.0). Little endian.
  *
  * @param out Destination, DATALOG_STATE_LEN bytes.
  */

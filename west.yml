@@ -2,7 +2,7 @@
 # the manifest repository, the nRF Connect SDK is imported from it).
 #
 #   mkdir phyphox-mini-ws && cd phyphox-mini-ws
-#   git clone -b v2 https://github.com/Dorsel89/phyphox-mini-firmware
+#   git clone https://github.com/Dorsel89/phyphox-mini-firmware
 #   west init -l phyphox-mini-firmware
 #   west update
 #   west build -b phyfob/nrf52832 --sysbuild phyphox-mini-firmware/app

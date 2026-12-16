@@ -150,7 +150,7 @@ enum datalog_cmd {
 	DATALOG_CMD_DUMP = 0x02,
 	DATALOG_CMD_ERASE = 0x03,
 	DATALOG_CMD_BTHOME = 0x04,
-	/** Arm a motion recording (7 bytes, since 1.2.0 / 2.0.0). */
+	/** Arm a motion recording (7 bytes, since 1.2.0 / 2.1.0). */
 	DATALOG_CMD_MOTION_START = 0x05,
 	/** Read a motion recording out. */
 	DATALOG_CMD_MOTION_DUMP = 0x06,

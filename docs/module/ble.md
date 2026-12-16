@@ -1,7 +1,8 @@
 # Bluetooth
 
-!!! warning "Nicht auf Hardware getestet"
-    Diese Seite beschreibt den Code. Die Firmware v2 ist auf keinem Gerät gelaufen.
+!!! note "Stand am Gerät"
+    Am Board A50: BLE-Tests `device-info` (20/20) und `config` (66/66), Experimente in der phyphox-App.
+    Hardware-Check (`tests/ble/hwcheck.py`, November 2026): Name, MTU und alle Characteristics an 45 Boards.
 
 ## Aufgabe
 

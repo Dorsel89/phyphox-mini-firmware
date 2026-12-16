@@ -3,8 +3,8 @@
 !!! warning "Nur das Datenformat 2 ist am Board getestet"
     Getestet ist das Flash-Format 2 mit der Zeitrekonstruktion: auf **einem Board** (A50) mit einem **Debug-Build mit Testbefüllung**
     (11. November 2026), Zahlen im Abschnitt [Messungen am Board](#messungen-am-board).
-    **Nicht getestet** sind unter anderem die Zeit der echten phyphox-App, Stromausfall beim Schreiben, mehr als drei Sitzungen und der Stromverbrauch
-    ([vollständige Liste](#nicht-getestet)). Der [Bewegungs-Logger](#bewegungs-logger) ist gebaut, aber noch auf keinem Board gelaufen.
+    **Nicht getestet** sind unter anderem die Zeit der echten phyphox-App, Stromausfall beim Schreiben und mehr als drei Sitzungen
+    ([vollständige Liste](#nicht-getestet)). Der Stromverbrauch ist gemessen ([Stromsparen](#stromsparen)). Der [Bewegungs-Logger](#bewegungs-logger) ist gebaut, aber noch auf keinem Board gelaufen.
     Alles andere auf dieser Seite beschreibt den Code.
 
 ## Aufgabe
@@ -511,7 +511,6 @@ Die Dauer eines einzelnen Schreibzugriffs und eines einzelnen Sektor-Löschens i
 - Die Zeit, die die **echte phyphox-App** (Android, iOS) schickt. Getestet wurde nur mit einem Skript.
 - **Stromausfall während des Schreibens** (beschädigter Slot, beschädigter Header). Der Code behandelt beides, es wurde nie ausgelöst.
 - **Mehr als drei Sitzungen**, Überlauf der Sequenznummer oder der Sitzungsnummer.
-- **Stromverbrauch** des Loggers.
 - Drift der Uhr (32-kHz-Quarz): nicht korrigiert, nicht gemessen.
 - Alles Übrige auf dieser Seite (BTHome, Übernahme der v1-Einstellungen, Deep Power Down des Flash) beschreibt den Code. Dafür liegt hier keine Messung vor.
 
@@ -549,8 +548,10 @@ Der Logger-Code selbst schaltet den Flash nicht um. Im Devicetree trägt der Fla
 Der Logger schreibt nur nach einem Intervall und pausiert, solange ein Handy verbunden ist.
 
 !!! note "Noch offen"
-    Der Stromverbrauch des Loggers ist weder in v2 noch für das Schreiben in v1 gemessen. Ob der Flash im Betrieb tatsächlich in den Deep Power Down geht, ist nicht geprüft.
-    Messanleitung und v1-Referenz: [Energie](../energie.md).
+    Gemessen (A50, PPK2): Logger mit allen vier Sensoren alle 10 s, getrennt: 102 µA im Mittel, etwa 0,9 mC je
+    Datensatz. Daraus gerechnet für das Standardintervall 300 s: etwa 16 µA ([Energie](../energie.md)). Ob der Flash
+    zwischen den Datensätzen in den Deep Power Down geht, ist nicht einzeln geprüft; der Median von 7,3 µA in dieser
+    Messung spricht dafür.
 
 ## Wo im Code?
 

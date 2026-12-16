@@ -7,11 +7,11 @@
 #   * any third-party client that talks to the fob.
 #
 # This file describes firmware v2 as written in app/ (version: app/VERSION).
-# State of testing (2026-11-11): the Python tests in tests/ble/ have run
-# against one board (A50); what they cover and their results are listed in
-# phyphox-mini-firmware-v2-plan.md. Not tried with the phyphox app: the frame
-# phyphox writes to cddf0004 (control.run.event_frame). Firmware v1 (src/) is
-# described by the version of this file on the main branch.
+# State of testing (2026-11): the Python tests in tests/ble/ have run against
+# board A50, the hardware check (tests/ble/hwcheck.py) against 45 boards, and
+# the sensor experiments in the phyphox app against A50. Not checked: the
+# time inside the frame phyphox writes to cddf0004 (control.run.event_frame).
+# Firmware v1 is described by the version of this file at tag v1.2.0.
 #
 # Source of truth is the firmware in app/. Every value below is taken from
 # the code, not from README.md. Keep in sync with:
@@ -24,7 +24,7 @@
 #   app/src/power/battery.c, app/src/fota/fota.c
 #
 spec_version: 1
-firmware_version: "2.0.0"
+firmware_version: "2.1.0"
 
 device:
   product_name: "phyphox:mini"
@@ -101,7 +101,7 @@ services:
     uuid: "0000180a-0000-1000-8000-00805f9b34fb"
     description: >
       Standard Device Information Service. Firmware Revision String (0x2A26)
-      carries the app version from the VERSION file, e.g. "2.0.0+0".
+      carries the app version from the VERSION file, e.g. "2.1.0+0".
       Manufacturer Name String (0x2A29) is "phyphox:tools", Model Number String
       (0x2A24) is "mini".
 
@@ -723,7 +723,7 @@ control:
           from flash after a battery change, and the state of the motion
           logger. A device that was never configured logs all sensors every
           300 s. 37 bytes: bytes 0-4 as in firmware 1.1.x, 5-32 as in 1.2.0,
-          33-36 new in 2.0.0. A client that reads fewer bytes (ATT MTU 23
+          33-36 new in 2.1.0. A client that reads fewer bytes (ATT MTU 23
           without a long read) gets the first 22.
         fields:
           - {name: running,  offset: 0, type: uint8,    description: "1 = environment logging, 0 = stopped (matches the start/stop command value)"}
@@ -754,7 +754,7 @@ control:
               - {bit: 0, mask: 0x01, label: "beginning of the newest recording overwritten"}
               - {bit: 1, mask: 0x02, label: "newest recording has gaps (FIFO overrun)"}
           - {name: period, offset: 29, type: uint32le, unit: ns, description: "measured sample period of the newest recording"}
-          - {name: capacity, offset: 33, type: uint32le, since: "2.0.0",
+          - {name: capacity, offset: 33, type: uint32le, since: "2.1.0",
              description: "motion samples the whole ring holds with the sensors set (131430 with both, 262860 with one; 0 with none)"}
     storage:
       backend: external SPI NOR flash
