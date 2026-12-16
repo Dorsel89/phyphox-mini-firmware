@@ -1,0 +1,6 @@
+tests:
+  phyfob.unit.app_time:
+    platform_allow: native_sim
+    integration_platforms:
+      - native_sim
+    tags: phyfob

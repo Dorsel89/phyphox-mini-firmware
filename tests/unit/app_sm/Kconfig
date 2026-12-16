@@ -1,0 +1,4 @@
+# Kconfig symbols of the code under test come from the firmware itself.
+rsource "../../../app/src/app/Kconfig"
+
+source "Kconfig.zephyr"

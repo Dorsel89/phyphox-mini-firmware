@@ -1,0 +1,28 @@
+# Doxygen configuration for the API reference of the phyphox:mini firmware.
+#
+# Run from the docs/ folder (relative paths below start there), AFTER
+# "mkdocs build": MkDocs empties site/ first, Doxygen then fills site/api/.
+#   mkdocs build
+#   cd docs && doxygen Doxyfile
+
+PROJECT_NAME           = "phyphox:mini Firmware"
+INPUT                  = ../app/src ../drivers ../include
+INPUT_ENCODING         = UTF-8
+RECURSIVE              = YES
+FILE_PATTERNS          = *.h *.c
+EXCLUDE_PATTERNS       = */build*/*
+STRIP_FROM_PATH        = ..
+
+OPTIMIZE_OUTPUT_FOR_C  = YES
+JAVADOC_AUTOBRIEF      = YES
+EXTRACT_ALL            = NO
+EXTRACT_STATIC         = NO
+
+# The HTML goes straight into site/api (no "html" subfolder).
+OUTPUT_DIRECTORY       = ../site/api
+HTML_OUTPUT            = .
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO
+
+QUIET                  = YES
+WARN_IF_UNDOCUMENTED   = YES

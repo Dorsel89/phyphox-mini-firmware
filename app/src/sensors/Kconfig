@@ -1,0 +1,34 @@
+menu "Sensors"
+
+config PHYFOB_SENSORS_INIT_PRIORITY
+	int "Init priority of the sensor work queue"
+	default 50
+
+config PHYFOB_SENSOR_WORKQ_STACK_SIZE
+	int "Stack size of the sensor work queue"
+	default 2048
+	help
+	  All sensor modules do their bus accesses on this one work queue.
+	  Measure with overlays/debug.conf (thread analyzer) before shrinking.
+
+config PHYFOB_SENSOR_WORKQ_PRIORITY
+	int "Thread priority of the sensor work queue"
+	default 5
+	help
+	  Preemptible, more urgent than the main thread and the system work
+	  queue's housekeeping, less urgent than the Bluetooth host threads.
+
+config PHYFOB_SENSOR_READ_TIMEOUT_S
+	int "Timeout of a datalog readout of all sensors [s]"
+	default 10
+
+rsource "bmp581/Kconfig"
+rsource "lsm6dsr/Kconfig"
+rsource "hdc1080/Kconfig"
+rsource "stcc4/Kconfig"
+
+module = PHYFOB_SENSORS
+module-str = phyphox:mini sensors
+source "subsys/logging/Kconfig.template.log_config"
+
+endmenu

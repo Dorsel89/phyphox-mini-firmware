@@ -1,0 +1,204 @@
+name: CI
+
+on:
+  push:
+    branches: [main, rework]
+  pull_request:
+    branches: [main, rework]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Container: the nRF Connect SDK toolchain image, tag = "v<NCS version>" (v3.4.2 is
+# listed at https://github.com/nrfconnect/sdk-nrf/pkgs/container/sdk-nrf-toolchain).
+# Keep it in step with the revision pinned in west.yml.
+
+jobs:
+  # ---------------------------------------------------------------------------
+  build:
+    name: build (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    container: ghcr.io/nrfconnect/sdk-nrf-toolchain:v3.4.2
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [release, debug]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the firmware (manifest repository)
+        uses: actions/checkout@v4
+        with:
+          path: phyphox-mini-firmware
+
+      - name: Restore the west modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            nrf
+            zephyr
+            modules
+            bootloader
+            nrfxlib
+            test
+            tools
+          key: west-${{ runner.os }}-${{ hashFiles('phyphox-mini-firmware/west.yml') }}
+
+      - name: West workspace
+        run: |
+          git config --global --add safe.directory '*'
+          west init -l phyphox-mini-firmware
+          west update --narrow -o=--depth=1
+          west zephyr-export
+
+      - name: Python packages of the SDK
+        run: west packages pip --install
+
+      - name: Build
+        # release: with the bootloader MCUboot (sysbuild) - bootloader hex,
+        #          signed application hex and the update package.
+        #          Signed with the public MCUboot development key: these
+        #          artifacts are not for delivery (docs/module/fota.md).
+        # debug:   without bootloader; with RTT logging the RAM is too
+        #          tight for the update service as well.
+        run: |
+          if [ "${{ matrix.variant }}" = "debug" ]; then
+            west build -b phyfob/nrf52832 --no-sysbuild phyphox-mini-firmware/app \
+              -- -DEXTRA_CONF_FILE=overlays/debug.conf
+          else
+            west build -b phyfob/nrf52832 --sysbuild phyphox-mini-firmware/app
+          fi
+
+      - name: Upload the build
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.variant }}
+          if-no-files-found: ignore
+          # first three: debug build; the rest: release build
+          path: |
+            build/zephyr/zephyr.hex
+            build/zephyr/zephyr.elf
+            build/zephyr/zephyr.map
+            build/mcuboot/zephyr/zephyr.hex
+            build/app/zephyr/zephyr.signed.hex
+            build/app/zephyr/zephyr.elf
+            build/app/zephyr/zephyr.map
+            build/dfu_application.zip
+
+  # ---------------------------------------------------------------------------
+  unit-tests:
+    runs-on: ubuntu-24.04
+    container: ghcr.io/nrfconnect/sdk-nrf-toolchain:v3.4.2
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the firmware (manifest repository)
+        uses: actions/checkout@v4
+        with:
+          path: phyphox-mini-firmware
+
+      - name: Restore the west modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            nrf
+            zephyr
+            modules
+            bootloader
+            nrfxlib
+            test
+            tools
+          key: west-${{ runner.os }}-${{ hashFiles('phyphox-mini-firmware/west.yml') }}
+
+      - name: West workspace
+        run: |
+          git config --global --add safe.directory '*'
+          west init -l phyphox-mini-firmware
+          west update --narrow -o=--depth=1
+          west zephyr-export
+          west packages pip --install
+
+      - name: Host compiler for native_sim (32 bit)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential gcc-multilib
+
+      - name: Twister
+        run: west twister -T phyphox-mini-firmware/tests/unit -p native_sim --inline-logs
+
+      - name: Upload the twister output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: twister-out
+          path: twister-out
+
+  # ---------------------------------------------------------------------------
+  experiments:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out the experiments
+        uses: actions/checkout@v4
+        with:
+          repository: Dorsel89/phyphox-mini-experiments
+          ref: renaming
+          path: experiments
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install pyyaml
+
+      - name: Experiments against phyfob-interface.yaml
+        run: python tools/check_experiments.py --experiments experiments
+
+      - name: BLE documentation is up to date
+        run: python tools/gen_ble_docs.py --check
+
+  # ---------------------------------------------------------------------------
+  docs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the tools
+        run: |
+          pip install -r docs/requirements.txt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends doxygen
+
+      # mkdocs empties site/ first, so Doxygen has to run afterwards.
+      - name: MkDocs
+        run: mkdocs build --strict
+
+      - name: Doxygen (API reference into site/api)
+        # the paths in the Doxyfile are relative to docs/
+        run: cd docs && doxygen Doxyfile
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy-docs:
+    needs: docs
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

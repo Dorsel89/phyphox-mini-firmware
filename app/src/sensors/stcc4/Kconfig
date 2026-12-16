@@ -1,0 +1,4 @@
+config PHYFOB_SENSOR_STCC4
+	bool "STCC4 CO2 sensor"
+	default y
+	depends on DT_HAS_SENSIRION_STCC4_ENABLED

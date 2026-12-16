@@ -1,0 +1,2 @@
+# Vendor prefixes used by this repository in addition to the Zephyr list.
+phyphox	phyphox, RWTH Aachen University

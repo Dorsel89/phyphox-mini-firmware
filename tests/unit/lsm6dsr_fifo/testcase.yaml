@@ -1,0 +1,6 @@
+tests:
+  phyfob.unit.lsm6dsr_fifo:
+    platform_allow: native_sim
+    integration_platforms:
+      - native_sim
+    tags: phyfob

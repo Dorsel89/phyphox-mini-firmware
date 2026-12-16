@@ -1,0 +1,72 @@
+[
+  {
+    "state": "power_down",
+    "seconds": 60,
+    "settle": 5,
+    "prompt": "OPTIONAL, per BLE nicht erreichbar: Nur messen, wenn das Board per Kabel/Debug in power down gebracht werden kann. Sonst mit 's' ueberspringen.",
+    "command": ""
+  },
+  {
+    "state": "advertising_idle",
+    "seconds": 120,
+    "settle": 5,
+    "prompt": "Board im normalen Advertising (Intervall 2 s). Keine Verbindung: Smartphone und Testskripte getrennt.",
+    "command": ""
+  },
+  {
+    "state": "advertising_fast",
+    "seconds": 8,
+    "settle": 0,
+    "prompt": "Schnelles Advertising im ca. 10-s-Fenster direkt nach einer Trennung. Mit phyphox verbinden, trennen und sofort danach Enter druecken (Settle ist 0, damit das Fenster ganz gemessen wird).",
+    "command": ""
+  },
+  {
+    "state": "connected_idle",
+    "seconds": 60,
+    "settle": 5,
+    "prompt": "Smartphone ist verbunden, aber es laeuft keine Messung und kein Sensor ist aktiviert.",
+    "command": ""
+  },
+  {
+    "state": "bmp581_stream",
+    "seconds": 60,
+    "settle": 5,
+    "prompt": "BMP581 (Luftdruck) streamen und Verbindung halten. Passendes phyphox-Experiment oder tests/test_bmp581.py nutzen, dann Enter.",
+    "command": ""
+  },
+  {
+    "state": "lsm6dsr_104hz",
+    "seconds": 60,
+    "settle": 5,
+    "prompt": "LSM6DSR mit 104 Hz streamen. Passendes phyphox-Experiment oder tests/test_lsm6dsr.py nutzen, dann Enter.",
+    "command": ""
+  },
+  {
+    "state": "lsm6dsr_6667hz",
+    "seconds": 60,
+    "settle": 5,
+    "prompt": "LSM6DSR mit 6667 Hz streamen (Verbindungsintervall 15 ms noetig). Passendes phyphox-Experiment oder tests/test_lsm6dsr.py nutzen, dann Enter.",
+    "command": ""
+  },
+  {
+    "state": "hdc1080_1s",
+    "seconds": 60,
+    "settle": 5,
+    "prompt": "HDC1080 (Temperatur/Feuchte) im 1-s-Intervall streamen. Passendes phyphox-Experiment oder tests/test_hdc1080.py nutzen, dann Enter.",
+    "command": ""
+  },
+  {
+    "state": "stcc4_1s",
+    "seconds": 60,
+    "settle": 5,
+    "prompt": "STCC4 (CO2) im 1-s-Intervall streamen. STCC4.phyphox oder tests/test_stcc4.py nutzen, dann Enter.",
+    "command": ""
+  },
+  {
+    "state": "datalog_write",
+    "seconds": 120,
+    "settle": 2,
+    "prompt": "Datenlogger aktiv: Logging alle 30 s starten (z. B. Datalog_Config.phyphox), danach Verbindung trennen. Im Messfenster sollen mehrere Schreibvorgaenge liegen.",
+    "command": ""
+  }
+]

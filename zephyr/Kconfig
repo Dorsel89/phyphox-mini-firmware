@@ -1,0 +1,2 @@
+# Entry point of the Zephyr module (see module.yml).
+rsource "../drivers/Kconfig"

@@ -1,0 +1,18 @@
+# Options of the phyphox:mini firmware itself. Everything else comes from
+# Zephyr / the nRF Connect SDK.
+
+mainmenu "phyphox:mini firmware"
+
+menu "phyphox:mini"
+
+rsource "src/events/Kconfig"
+rsource "src/app/Kconfig"
+rsource "src/ble/Kconfig"
+rsource "src/sensors/Kconfig"
+rsource "src/datalog/Kconfig"
+rsource "src/power/Kconfig"
+rsource "src/fota/Kconfig"
+
+endmenu
+
+source "Kconfig.zephyr"

@@ -6,41 +6,50 @@
 #     (https://github.com/phyphox/phyphox-blockly-editor),
 #   * any third-party client that talks to the fob.
 #
-# Source of truth is the firmware in src/. Every value below is taken from
+# This file describes firmware v2 as written in app/ (version: app/VERSION).
+# State of testing (2026-11): the Python tests in tests/ble/ have run against
+# board A50, the hardware check (tests/ble/hwcheck.py) against 45 boards, and
+# the sensor experiments in the phyphox app against A50. Not checked: the
+# time inside the frame phyphox writes to cddf0004 (control.run.event_frame).
+# Firmware v1 is described by the version of this file at tag v1.2.0.
+#
+# Source of truth is the firmware in app/. Every value below is taken from
 # the code, not from README.md. Keep in sync with:
-#   src/ble.h            - UUIDs, GATT table
-#   src/bmpZephyr.c      - BMP581 config parsing, packet sizing
-#   src/lsm6dsr.c/.h     - LSM6DSR config parsing, packet layout
-#   src/hdc.c            - HDC1080 config parsing
-#   src/stcc4Zephyr.c/.h - STCC4 config parsing
-#   src/datalog.c/.h     - datalog commands, state, ring buffer
-#   src/datalog_record.h - environment record format in flash
-#   src/motionlog_record.h - motion sector format in flash
-#   src/event.c          - run control
+#   app/src/ble/gatt.c, ble_internal.h  - UUIDs, GATT table, read/write handlers
+#   app/src/ble/device_settings.c, device_name.c, adv.c, bthome.c, ble_core.c
+#   app/src/sensors/<sensor>/<sensor>_cfg.c/.h, <sensor>.c - config checks, packet layout
+#   app/src/datalog/datalog.c, datalog_record.c - datalog commands, record layout
+#   app/src/datalog/motionlog*.c, motionlog_record.c - motion logger, sector format
+#   app/src/events/events.h, app/src/app/app_sm.c - run control
+#   app/src/power/battery.c, app/src/fota/fota.c
 #
 spec_version: 1
-firmware_version: "1.2.0"
+firmware_version: "2.1.0"
 
 device:
   product_name: "phyphox:mini"
   project_name: phyfob
   soc: nRF52832
-  # bt_ready() in src/ble.c. Note the firmware appends a trailing newline to
-  # the name it passes to bt_set_name(); clients should strip trailing
-  # whitespace before displaying or matching it.
+  # ble_name_apply() in app/src/ble/device_name.c. The name is passed to
+  # bt_set_name() without a trailing newline. A custom name that v1 stored in
+  # UICR 0x10001084 is still used as long as no name was stored by v2.
   name:
     prefix: "phyphox:mini "
-    default_pattern: "phyphox:mini <letter><2-digit serial>"   # from UICR 0x10001080
-    custom_pattern: "phyphox:mini <4 ASCII chars>"             # if a custom name was set
+    default_pattern: "phyphox:mini <1-2 letters><2-digit serial>"   # from UICR 0x10001080 (e.g. A19, AB19), "#00" if never programmed
+    custom_pattern: "phyphox:mini <1 to 8 ASCII chars>"        # if a custom name was set (device_settings 0x02: 4 chars, 0x03: 1 to 8)
   advertising:
-    # Advertising payload (connectable). Full device name is included.
+    # Advertising payload (connectable). Full device name is included
+    # (except during a BTHome burst, see control.bthome).
     service_uuids_16: ["0x180F"]                  # Battery Service
-    # Scan response.
+    # Scan response. Only in a build with the update service
+    # (CONFIG_MCUMGR_TRANSPORT_BT); during a BTHome burst it carries the
+    # device name instead.
     scan_response_uuids_128:
       - "8d53dc1d-1db7-4cd3-868b-8a527460aa84"    # MCUmgr SMP (used for FOTA)
     intervals_ms:
       idle: {min: 2000, max: 2100}
       fast: {min: 50, max: 62.5}   # 10 s window after a disconnect
+      bthome: {min: 500, max: 550} # while a BTHome burst runs (10 s)
   connection:
     preferred_phy: "2M"
     att_mtu: 247
@@ -66,35 +75,33 @@ conventions:
   framing:
     rule: "frame_count = notification_length / frame.size_bytes"
     notes: >
-      Sensor configuration characteristics are write-only (datalog is the only
-      exception), so a client that did not write the configuration itself
-      cannot read the packing back. Deriving the frame count from the
-      notification length is therefore the only generally correct approach,
-      and every stream in this spec supports it.
+      Sensor configuration characteristics can be read back (they return the
+      configuration in effect), but the packing of a notification is not part
+      of it for every sensor. Deriving the frame count from the notification
+      length is therefore the only generally correct approach, and every
+      stream in this spec supports it.
 
 # ---------------------------------------------------------------------------
 # GATT structure
 # ---------------------------------------------------------------------------
 services:
   - id: sensor_data
-    uuid: "cddf1001-30f7-4671-8b43-5e40ba53514a"
+    uuid: "cddf1100-30f7-4671-8b43-5e40ba53514a"
     description: >
-      Primary service carrying all sensor data and per-sensor configuration.
-      Note: the service UUID is identical to the accelerometer data
-      characteristic UUID (cddf1001). This is how the firmware is written, but
-      it means clients must not identify characteristics by UUID alone without
-      also checking the attribute type.
+      Primary service carrying all sensor data and per-sensor configuration,
+      the datalog characteristics, the device info (cddf1021) and the device
+      settings (cddf1022).
   - id: run_control
     uuid: "cddf0001-30f7-4671-8b43-5e40ba53514a"
     description: Experiment start/stop control.
   - id: battery
     uuid: "0000180f-0000-1000-8000-00805f9b34fb"
-    description: Standard Battery Service, coin cell level in percent.
+    description: Standard Battery Service, measured coin cell level in percent.
   - id: device_information
     uuid: "0000180a-0000-1000-8000-00805f9b34fb"
     description: >
       Standard Device Information Service. Firmware Revision String (0x2A26)
-      carries the app version from the VERSION file, e.g. "1.1.0+0".
+      carries the app version from the VERSION file, e.g. "2.1.0+0".
       Manufacturer Name String (0x2A29) is "phyphox:tools", Model Number String
       (0x2A24) is "mini".
 
@@ -109,7 +116,7 @@ sensors:
     datasheet: https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmp581-ds004.pdf
     data:
       characteristic: "cddf1007-30f7-4671-8b43-5e40ba53514a"
-      properties: [read, notify]
+      properties: [notify]
       frame:
         size_bytes: 12
         fields:
@@ -126,21 +133,22 @@ sensors:
           32x and above: 1. Useful for estimating the notification rate.
     config:
       characteristic: "cddf1008-30f7-4671-8b43-5e40ba53514a"
-      properties: [write, notify]
+      properties: [read, write]
+      notes: >
+        A write is merged with the configuration in effect (bytes not written
+        keep their value); enable above 1, oversampling above 7 or IIR above 7
+        are rejected with ATT error 0x13 (Value Not Allowed) and nothing
+        changes. A read returns the configuration in effect (enable is 0 after
+        the connection ended). Defaults are what a read returns before the
+        first write.
       fields:
         - name: enable
           offset: 0
           type: uint8
-          default: 1
+          default: 0x00
           values:
             - {value: 0x00, label: "off"}
             - {value: 0x01, label: "on"}
-            - {value: 0x03, label: "start internal logging", status: removed}
-            - {value: 0x04, label: "dump internal log", status: removed}
-          notes: >
-            0x03/0x04 were the pre-datalog-module RAM logging path. Removed in
-            1.2.0 (its 12 KB buffer was needed for the motion logger); both now
-            leave the sensor off. Use the datalog control characteristic.
         - name: oversampling_p
           offset: 1
           type: uint8
@@ -177,7 +185,10 @@ sensors:
     config_ref: lsm6dsr_shared_config
     data:
       characteristic: "cddf1001-30f7-4671-8b43-5e40ba53514a"
-      properties: [read, notify]
+      properties: [notify]
+      notes: >
+        Time stamps are derived from the time of the FIFO interrupt and the
+        sample period measured during the run.
       # The wire layout depends on the shared "format" config field.
       formats:
         float:
@@ -193,17 +204,6 @@ sensors:
           notes: >
             Follows conventions.framing. event_size must not exceed 15 in this
             format - see the constraint on the config field.
-          known_issues:
-            - id: acc-float-scaling
-              severity: high
-              status: fixed
-              description: >
-                Firmware before the scaling fix scales the 2g, 4g and 8g ranges
-                by 9.81 twice (get_acc_si() already converted mg to m/s^2, and
-                send_data_lsm() multiplied by 9.81 again), so readings are a
-                factor of 9.81 too large there. The 16g range is correct on every
-                version. With the fix all ranges deliver m/s^2. A client that must
-                also work with older firmware can use 16g.
         int16:
           selector: {field: format, value: 1}
           header:
@@ -234,7 +234,10 @@ sensors:
     config_ref: lsm6dsr_shared_config
     data:
       characteristic: "cddf1000-30f7-4671-8b43-5e40ba53514a"
-      properties: [read, notify]
+      properties: [notify]
+      notes: >
+        Time stamps are derived from the time of the FIFO interrupt and the
+        sample period measured during the run.
       formats:
         float:
           selector: {field: format, value: 0}
@@ -248,8 +251,7 @@ sensors:
           notification_length_bytes: "16 * event_size"
           notes: >
             Follows conventions.framing. event_size must not exceed 15 in this
-            format - see the constraint on the config field. Unlike the
-            accelerometer, the gyroscope scaling is correct.
+            format - see the constraint on the config field.
         int16:
           selector: {field: format, value: 1}
           header:
@@ -276,7 +278,15 @@ sensors:
     applies_to: [lsm6dsr_accelerometer, lsm6dsr_gyroscope]
     config:
       characteristic: "cddf1002-30f7-4671-8b43-5e40ba53514a"
-      properties: [write, notify]
+      properties: [read, write]
+      notes: >
+        A write is merged with the configuration in effect (bytes not written
+        keep their value) and has to give at least 6 valid bytes; a value
+        outside the ranges below is rejected with ATT error 0x13 (Value Not
+        Allowed) and nothing changes. Byte 6, if written, is accepted and
+        ignored. A read returns the configuration in effect (enable is 0 after
+        the connection ended). Defaults are what a read returns before the
+        first write.
       fields:
         - name: enable
           offset: 0
@@ -290,6 +300,7 @@ sensors:
         - name: rate
           offset: 1
           type: uint8
+          default: 0x04
           label: "output data rate"
           unit: Hz
           notes: "Applies to accelerometer and gyroscope alike."
@@ -307,6 +318,7 @@ sensors:
         - name: range_acc
           offset: 2
           type: uint8
+          default: 0x01
           label: "accelerometer full scale"
           values:
             - {value: 0x00, label: "2 g",  g: 2}
@@ -316,6 +328,7 @@ sensors:
         - name: range_gyr
           offset: 3
           type: uint8
+          default: 0x0C
           label: "gyroscope full scale"
           values:
             - {value: 0x02, label: "125 dps",  dps: 125}
@@ -336,6 +349,7 @@ sensors:
           offset: 5
           type: uint8
           label: "samples per BLE packet"
+          default: 15
           minimum: 1
           maximum_by_format:
             0: 15   # float: the packet buffer holds 15 frames
@@ -344,10 +358,8 @@ sensors:
             A latency/throughput knob only: larger packets mean fewer BLE
             events but coarser time granularity. Decoding never depends on it -
             in both formats the frame count follows from the notification
-            length (conventions.framing). From firmware 1.1.4 on the firmware
-            clamps this field to 1..max of the chosen format. Up to 1.1.3 it
-            was not range-checked: 0 or a larger value overran the packet
-            buffer, so clients and editors must offer only the range above.
+            length (conventions.framing). A value outside the range above is
+            rejected with ATT error 0x13.
 
   hdc1080:
     label: "HDC1080 (temperature, humidity)"
@@ -355,7 +367,10 @@ sensors:
     datasheet: https://www.ti.com/lit/gpn/hdc1080
     data:
       characteristic: "cddf1005-30f7-4671-8b43-5e40ba53514a"
-      properties: [read, notify]
+      properties: [notify]
+      notes: >
+        A failed measurement is repeated once; if it fails again no
+        notification is sent for that interval.
       frame:
         size_bytes: 12
         fields:
@@ -366,17 +381,25 @@ sensors:
         rule: single_frame
     config:
       characteristic: "cddf1006-30f7-4671-8b43-5e40ba53514a"
-      properties: [write, notify]
+      properties: [read, write]
+      notes: >
+        A write is merged with the configuration in effect (bytes not written
+        keep their value); enable above 1 is rejected with ATT error 0x13
+        (Value Not Allowed). A read returns the configuration in effect
+        (enable is 0 after the connection ended). Defaults are what a read
+        returns before the first write.
       fields:
         - name: enable
           offset: 0
           type: uint8
+          default: 0x00
           values:
             - {value: 0x00, label: "off"}
             - {value: 0x01, label: "on"}
         - name: interval
           offset: 1
           type: uint8
+          default: 0x0A
           label: "measurement interval"
           encoding: {multiply_by: 100, unit: ms}
           minimum_ms: 300
@@ -391,7 +414,7 @@ sensors:
     datasheet: https://sensirion.com/resource/datasheet/STCC4
     data:
       characteristic: "cddf100b-30f7-4671-8b43-5e40ba53514a"
-      properties: [read, notify]
+      properties: [notify]
       frame:
         size_bytes: 8
         fields:
@@ -401,11 +424,19 @@ sensors:
         rule: single_frame
     config:
       characteristic: "cddf100c-30f7-4671-8b43-5e40ba53514a"
-      properties: [write, notify]
+      properties: [read, write]
+      notes: >
+        A write is merged with the configuration in effect (bytes not written
+        keep their value); enable above 2, or enable 2 with a reference value
+        of 0 in byte 1, is rejected with ATT error 0x13 (Value Not Allowed). A
+        read returns the configuration in effect (enable is 0 after the
+        connection ended). Defaults are what a read returns before the first
+        write.
       fields:
         - name: enable
           offset: 0
           type: uint8
+          default: 0x00
           values:
             - {value: 0x00, label: "off"}
             - {value: 0x01, label: "on"}
@@ -413,9 +444,11 @@ sensors:
           notes: >
             0x02 starts a forced recalibration: the sensor measures for 30 s at
             a 1 s interval, then applies the reference value from byte 1.
+            Notifications continue during and after the recalibration.
         - name: interval
           offset: 1
           type: uint8
+          default: 0x0A
           label: "measurement interval"
           encoding: {multiply_by: 100, unit: ms}
           minimum_ms: 1000
@@ -423,8 +456,7 @@ sensors:
           notes: >
             interval_ms = value * 100, clamped to a minimum of 1000 ms. The
             sensor produces one result per second in continuous mode. If a
-            read yields no result, no notification is sent (older firmware
-            sent 0 ppm instead and allowed intervals down to 100 ms).
+            read yields no result, no notification is sent.
           alternate_meaning:
             when: {field: enable, value: 0x02}
             label: "reference CO2 concentration"
@@ -436,6 +468,13 @@ sensors:
     data:
       characteristic: "00002a19-0000-1000-8000-00805f9b34fb"
       properties: [read, notify]
+      notes: >
+        Measured with the SAADC: 1 s after start, 2 s after a new connection
+        and every 10 minutes (CONFIG_PHYFOB_BATTERY_INTERVAL_MINUTES). The
+        percentage comes from a CR2032 voltage curve (3.00 V = 100 %, 2.90 V =
+        42 %, 2.74 V = 18 %, 2.44 V = 6 %, 2.10 V = 0 %) and is a rough
+        estimate. Until the first measurement the value is 100. A failed
+        measurement leaves the last value in place.
       frame:
         size_bytes: 1
         fields:
@@ -456,11 +495,25 @@ control:
       Gates every sensor notification. While no start command has been sent the
       firmware drops all notifications, so a client that only enables CCCDs and
       writes sensor configs will receive nothing. Write 0x01 last, after all
-      sensor configuration.
+      sensor configuration. The phyphox app writes a 17 byte frame (see
+      event_frame), a script may write the first byte alone. From the long
+      frame the firmware takes the wall-clock time (system time) and hands it
+      to the datalogger before the command is carried out; see
+      control.datalog.storage. A 1 byte write works as before and carries no
+      time. Layout of the 17 byte frame, all multi-byte values big endian:
+      byte 0 event type (as the command below), bytes 1 to 8 experiment time
+      (int64, ms; ignored by the firmware), bytes 9 to 16 system time (int64,
+      ms since 1970-01-01 UTC). NOT YET VERIFIED with the phyphox app. The
+      firmware accepts the system time only between 2020-01-01 and 2100-01-01
+      (little endian is accepted too) and uses only the first time of a
+      session, a session being the time since the last reset. A write shorter
+      than 17 bytes carries no time.
     fields:
       - name: command
         offset: 0
         type: uint8
+        notes: >
+          Byte 0 of the event frame. A write of this byte alone is valid.
         values:
           - {value: 0x00, label: "pause", implemented: false}
           - value: 0x01
@@ -469,53 +522,60 @@ control:
             description: >
               Resets the time reference and enables notifications. Only takes
               effect if the device is in the reset state (fresh connection, or
-              after a clear).
+              after a clear); a second start during a measurement is ignored.
           - value: 0x02
             label: "clear"
             implemented: true
-            description: "Stops notifications and arms the next start."
+            description: "Stops notifications and arms the next start. Only acts during a measurement."
           - {value: 0xFF, label: "sync", implemented: false}
-      - name: experiment_time
-        offset: 1
-        type: int64be
-        unit: ms
-        optional: true
-        description: "Sent by phyphox; not used by the firmware."
-      - name: system_time
-        offset: 9
-        type: int64be
-        unit: ms
-        optional: true
-        since: "1.2.0"
-        description: >
-          Unix time of the phone, sent by phyphox with every event (17-byte
-          form). The first valid one after a power-up dates the datalog
-          (wall-clock time of the logged data). Accepted range 2020-2100;
-          little endian is accepted as well. Shorter writes are fine.
+    # The frame as phyphox writes it. Layout taken from the phyphox-arduino
+    # library and from app/src/app/app_time.h; NOT YET VERIFIED with the real
+    # phyphox app (Android or iOS) on this firmware.
+    event_frame:
+      verified_with_app: false
+      size_bytes: 17
+      byte_order: big            # unlike every other value of this interface
+      fields:
+        - {name: event_type,      offset: 0, type: uint8, description: "same values as fields[0] (command)"}
+        - {name: experiment_time, offset: 1, type: int64, unit: ms, description: "experiment time; ignored by the firmware"}
+        - {name: system_time,     offset: 9, type: int64, unit: ms, description: "Unix time (UTC), milliseconds since 1970-01-01"}
+      firmware_handling: >
+        The system time is accepted only if it lies between 2020-01-01 and
+        2100-01-01. A time outside that range is read once more as little
+        endian (a time read the wrong way round never lands in the range), so
+        a client that sends little endian works too; if neither fits, the
+        frame carries no time. A write shorter than 17 bytes carries no time.
+        Only the first time of a session (a session is the time since the last
+        reset) is used and stored; later times are ignored. Clock drift of the
+        32 kHz crystal is not corrected (not measured).
 
   datalog:
     label: "Standalone data logging (device not connected)"
     description: >
-      Logs into a ring buffer in external flash (1 MB minus the 4 KB settings
-      sector) while no phone is connected. Two modes, only one at a time;
-      switching erases the log (since 1.2.0):
+      Logs into a ring buffer (390 sectors of 4 KB) in external flash while no
+      phone is connected. Two modes, only one at a time; switching erases the
+      log:
       environment - every interval one reading of CO2 / temperature /
       humidity / pressure, optionally broadcast as BTHome v2 advertisements;
-      motion (since 1.2.0) - acceleration and/or angular rate of the LSM6DSR at
-      12.5-208 Hz. A motion recording is armed by command 0x05 over a
-      connection, begins when the phone disconnects (after an optional start
-      delay) and ends when a phone connects again, after 30 minutes
-      (auto-stop) or with a reset. Settings survive a battery change; since
-      1.2.0 the log does too. When the ring is full the oldest data is
-      overwritten.
+      motion - acceleration and/or angular rate of the LSM6DSR at 12.5-208 Hz.
+      A motion recording is armed by command 0x05 over a connection, begins
+      when the phone disconnects (after an optional start delay) and ends
+      when a phone connects again, after 30 minutes (auto-stop) or with a
+      reset. Settings and the log survive a battery change. The stored data
+      carries no time per value; headers in the flash say when the values
+      behind them were taken (see storage).
     data:
       characteristic: "cddf1010-30f7-4671-8b43-5e40ba53514a"
-      properties: [read, notify]
+      properties: [notify]
       description: >
-        Dump output. Records are packed back to back and split across
-        notifications of at most 244 bytes; a record is never split across two
-        notifications. Environment dump (command 0x02): record size depends on
-        the sensor mask. Motion dump (command 0x06): see motion_record.
+        Dump output, oldest record first. Records are packed back to back and
+        split across notifications of at most 244 bytes; a record is never
+        split across two notifications. Environment dump (command 0x02): the
+        record below. Motion dump (command 0x06): motion_record. Environment
+        record size depends on the sensor mask
+        currently set (read it from datalog.config), not on the mask a record
+        was logged with. This layout is the one sent to the client; it is not
+        the layout in the flash (see storage).
       record:
         size_bytes: "4 + 4 * popcount(mask)"
         fields:
@@ -525,18 +585,21 @@ control:
             unit: s
             role: timestamp
             description: >
-              Seconds relative to the experiment start; negative for records
-              logged before it.
+              Seconds relative to the experiment start (time of the run control
+              start command); negative for records logged before it. The firmware
+              puts the times together at readout from the segment headers; how
+              sessions that lie before the running one are placed is described
+              in storage.notes (Readout).
           - {name: co2,         type: float32le, unit: ppm,   present_if_mask_bit: 0x01, order: 1}
           - {name: temperature, type: float32le, unit: degC,  present_if_mask_bit: 0x02, order: 2}
           - {name: humidity,    type: float32le, unit: "%RH", present_if_mask_bit: 0x04, order: 3}
           - {name: pressure,    type: float32le, unit: hPa,   present_if_mask_bit: 0x08, order: 4}
         notes: >
           Present fields follow the mask bit order above, immediately after the
-          timestamp. Absent sensors occupy no bytes. A value that could not be
-          measured is NaN (since 1.2.0).
+          timestamp. Absent sensors occupy no bytes. A value that a stored
+          record does not contain (it was logged with another mask, or the
+          sensor failed) is sent as NaN.
       motion_record:
-        since: "1.2.0"
         size_bytes: "4 + 12 * popcount(sensors)"   # 28 with both sensors, 16 with one
         fields:
           - name: t
@@ -556,19 +619,24 @@ control:
           - {name: gyr_y, type: float32le, unit: "°/s",  present_if_sensor_bit: 0x02, order: 5}
           - {name: gyr_z, type: float32le, unit: "°/s",  present_if_sensor_bit: 0x02, order: 6}
         notes: >
-          The sample spacing is the measured period of the sensor, which is up
-          to ~8 % off the nominal rate (e.g. 218 Hz at "208 Hz"). A FIFO
-          overrun shows as a jump in t. Up to 8 samples per notification with
-          both sensors.
+          Same layout as firmware 1.2.0. The sample spacing is the measured
+          period of the sensor, which is up to ~8 % off the nominal rate (e.g.
+          218 Hz at "208 Hz"). A FIFO overrun shows as a jump in t. Up to 8
+          samples per notification with both sensors, 15 with one.
     config:
       characteristic: "cddf1011-30f7-4671-8b43-5e40ba53514a"
-      properties: [read, write, notify]
+      properties: [read, write]
       write:
         description: >
-          A command frame, written as a single write (4 bytes, 7 for 0x05; this
-          is what phyphox does). The firmware acts when byte 0 is written, so a
-          client that writes the bytes separately must write byte 0 last.
-          Commands are executed in the background in the order they arrive.
+          A command frame, written as a single write of 4 bytes, 7 for 0x05
+          (this is what phyphox does). The firmware acts on a write that starts
+          at offset 0; bytes that are not part of the write keep the value of
+          the previous write, so a client that writes the bytes separately must
+          write byte 0 last. A write that reaches beyond byte 6 is rejected
+          with ATT error 0x0D; an unknown command, a start with a mask above
+          0x0F or a 0x05 with invalid values with ATT error 0x13 (firmware
+          1.2.0 ignored an invalid 0x05 silently). Commands are executed in the
+          background in the order they arrive.
         fields:
           - name: command
             offset: 0
@@ -576,11 +644,21 @@ control:
             values:
               - {value: 0x00, label: "stop", notes: "stops environment logging, or disarms / ends a motion recording"}
               - {value: 0x01, label: "start environment logging", notes: "switches to environment mode; coming from motion mode erases the log"}
-              - {value: 0x02, label: "dump environment log", notes: "only in environment mode"}
+              - value: 0x02
+                label: "dump environment log"
+                description: >
+                  Only in environment mode. Only answered while a measurement
+                  is running (control.run = start) and datalog.data is
+                  subscribed; otherwise nothing is sent. A second dump request
+                  (0x02 or 0x06) while one is queued or running is ignored.
               - {value: 0x03, label: "erase"}
               - {value: 0x04, label: "BTHome advertising"}
-              - {value: 0x05, label: "arm motion recording", since: "1.2.0", notes: "7 bytes, see motion_start; switches to motion mode"}
-              - {value: 0x06, label: "dump motion recording", since: "1.2.0", notes: "only in motion mode; param = recording, 0 = newest"}
+              - {value: 0x05, label: "arm motion recording", notes: "7 bytes, see motion_start; switches to motion mode"}
+              - value: 0x06
+                label: "dump motion recording"
+                description: >
+                  Only in motion mode; param = recording, 0 = newest. Same
+                  conditions as 0x02.
           - name: mask
             offset: 1
             type: uint8
@@ -592,7 +670,9 @@ control:
               - {bit: 1, mask: 0x02, label: "temperature", sensor: hdc1080}
               - {bit: 2, mask: 0x04, label: "humidity",    sensor: hdc1080}
               - {bit: 3, mask: 0x08, label: "pressure",    sensor: bmp581}
-            notes: "Changing the mask erases the existing log."
+            notes: >
+              Changing the mask does not erase the log; every stored record
+              says which values it holds.
           - name: param
             offset: 2
             type: uint16le
@@ -604,15 +684,16 @@ control:
                      notes: "0 = send the whole log"}
               0x03: {label: "unused"}
               0x04: {label: "BTHome enable", notes: "0 = off, anything else = on"}
+              0x05: {label: "start delay", unit: s, notes: "see motion_start"}
               0x06: {label: "recording", notes: "0 = newest, 1 = the one before, ..."}
         motion_start:
-          since: "1.2.0"
           description: >
-            Command 0x05 (7 bytes). Only accepted over a connection (the only
-            way to write it); arms exactly one recording, which begins with the
-            next disconnect. Invalid values are ignored. Other sensors, rate or
-            ranges than the stored motion settings - or coming from environment
-            mode - erase the log first.
+            Command 0x05 (7 bytes). Arms exactly one recording, which begins
+            with the next disconnect (after the start delay). Coming from
+            environment mode erases the log first. Other sensors, rate or
+            ranges than the recording before do not erase it (unlike firmware
+            1.2.0): every sector of the log says how its samples were taken.
+            Invalid values are rejected with ATT error 0x13.
           fields:
             - name: sensors
               offset: 1
@@ -635,66 +716,150 @@ control:
                 - {value: 0x04, label: "104 Hz"}
                 - {value: 0x05, label: "208 Hz"}
             - {name: range_acc, offset: 5, type: uint8, description: "as lsm6dsr.config byte 2: 0 = 2 g, 2 = 4 g, 3 = 8 g, 1 = 16 g"}
-            - {name: range_gyr, offset: 6, type: uint8, description: "as lsm6dsr.config byte 3: 2 = 125, 0 = 250, 4 = 500, 8 = 1000, 12 = 2000 dps (4000 dps is rejected)"}
+            - {name: range_gyr, offset: 6, type: uint8, description: "as lsm6dsr.config byte 3: 2 = 125, 0 = 250, 4 = 500, 8 = 1000, 12 = 2000, 1 = 4000 dps"}
       read:
         description: >
           The configuration actually in effect, including settings restored
-          from flash after a battery change. 5 bytes up to 1.1.4, 33 bytes
-          since 1.2.0 (the first 5 unchanged).
+          from flash after a battery change, and the state of the motion
+          logger. A device that was never configured logs all sensors every
+          300 s. 37 bytes: bytes 0-4 as in firmware 1.1.x, 5-32 as in 1.2.0,
+          33-36 new in 2.1.0. A client that reads fewer bytes (ATT MTU 23
+          without a long read) gets the first 22.
         fields:
           - {name: running,  offset: 0, type: uint8,    description: "1 = environment logging, 0 = stopped (matches the start/stop command value)"}
           - {name: mask,     offset: 1, type: uint8,    kind: bitmask}
           - {name: interval, offset: 2, type: uint16le, unit: s}
           - {name: bthome,   offset: 4, type: uint8,    description: "1 = BTHome advertising enabled"}
-          - {name: mode,     offset: 5, type: uint8, since: "1.2.0", values: {0: environment, 1: motion}}
-          - {name: motion_state, offset: 6, type: uint8, since: "1.2.0",
+          - {name: mode,     offset: 5, type: uint8, values: {0: environment, 1: motion}}
+          - {name: motion_state, offset: 6, type: uint8,
              values: {0: idle, 1: "armed (begins at disconnect)", 2: "start delay running", 3: recording}}
-          - {name: end_reason, offset: 7, type: uint8, since: "1.2.0",
+          - {name: end_reason, offset: 7, type: uint8,
              description: "how the last recording ended (since the last boot; after a reset only 3 is known)",
              values: {0: "-", 1: "phone connected", 2: auto-stop, 3: reset, 4: stop command}}
-          - {name: sensors,   offset: 8,  type: uint8, since: "1.2.0", description: "motion settings, as written with 0x05"}
-          - {name: rate,      offset: 9,  type: uint8, since: "1.2.0"}
-          - {name: range_acc, offset: 10, type: uint8, since: "1.2.0"}
-          - {name: range_gyr, offset: 11, type: uint8, since: "1.2.0"}
-          - {name: start_delay, offset: 12, type: uint16le, unit: s, since: "1.2.0"}
-          - {name: samples,   offset: 14, type: uint32le, since: "1.2.0", description: "newest recording: samples stored (what dump 0x06 sends)"}
-          - {name: recordings, offset: 18, type: uint16le, since: "1.2.0", description: "recordings in the log"}
-          - {name: utc_start, offset: 20, type: uint32le, unit: "s (Unix time)", since: "1.2.0",
-             description: "newest recording: wall-clock time of t = 0; 0 = unknown (no phone event with system time in that power cycle)"}
-          - {name: duration, offset: 24, type: uint32le, unit: ms, since: "1.2.0", description: "newest recording"}
+          - {name: sensors,   offset: 8,  type: uint8, description: "motion settings, as written with 0x05"}
+          - {name: rate,      offset: 9,  type: uint8}
+          - {name: range_acc, offset: 10, type: uint8}
+          - {name: range_gyr, offset: 11, type: uint8}
+          - {name: start_delay, offset: 12, type: uint16le, unit: s}
+          - {name: samples,   offset: 14, type: uint32le, description: "newest recording: samples stored (what dump 0x06 sends)"}
+          - {name: recordings, offset: 18, type: uint16le, description: "recordings in the log"}
+          - {name: utc_start, offset: 20, type: uint32le, unit: "s (Unix time)",
+             description: "newest recording: wall-clock time of t = 0; 0 = unknown (no phone sent the time in the power cycle of the recording)"}
+          - {name: duration, offset: 24, type: uint32le, unit: ms, description: "newest recording"}
           - name: flags
             offset: 28
             type: uint8
-            since: "1.2.0"
             kind: bitmask
             bits:
               - {bit: 0, mask: 0x01, label: "beginning of the newest recording overwritten"}
               - {bit: 1, mask: 0x02, label: "newest recording has gaps (FIFO overrun)"}
-          - {name: period, offset: 29, type: uint32le, unit: ns, since: "1.2.0", description: "measured sample period of the newest recording"}
+          - {name: period, offset: 29, type: uint32le, unit: ns, description: "measured sample period of the newest recording"}
+          - {name: capacity, offset: 33, type: uint32le, since: "2.1.0",
+             description: "motion samples the whole ring holds with the sensors set (131430 with both, 262860 with one; 0 with none)"}
     storage:
       backend: external SPI NOR flash
       partition: datalog
-      size_bytes: 1048576
-      sectors: 255   # 4 KB each; the last sector of the partition holds the settings
-      capacity:
-        environment_records: 103530   # 406 per sector
-        motion_samples_both_sensors: 85935   # 337 per sector; ~6.5 min at 218 Hz
-        motion_samples_one_sensor: 171870    # 674 per sector
+      size_bytes: 1597440
+      format: 2
+      slot_size_bytes: 10
+      slots_per_sector: 409     # 4096 / 10, the last 6 bytes of a sector stay unused
+      segment_header_slots: 3   # a segment header takes 30 bytes
+      capacity_records: 158340  # 390 sectors * (409 - 3) records; every further segment header costs 3 records
+      motion_samples_per_sector: {both_sensors: 337, one_sensor: 674}   # (4096 - 48) / 12 or / 6
+      capacity_motion_samples: {both_sensors: 131430, one_sensor: 262860}   # 390 sectors; ~10 min at 218 Hz with both
       notes: >
-        Since 1.2.0 the log survives resets and firmware updates (format of
-        datalog_record.h / motionlog_record.h); the 32-byte format of 1.1.x is
-        not read and simply overwritten. When full, the oldest data is
-        overwritten. A dump only runs while control.run is started and
-        datalog.data is subscribed; otherwise it is aborted. Logging pauses
-        while a phone is connected (a motion recording ends). Stored times are
-        on a logger clock that continues across resets; at dump time they are
-        converted to experiment-relative time (environment) or time since the
-        start of the recording (motion).
+        Format 2 (app/src/datalog/datalog_record.h). The partition is a ring of
+        390 sectors of 4 KB, each divided into 409 slots of 10 bytes. A slot
+        holds one record or a third of a segment header. A record has no time
+        and no mask - pressure (uint24, 0.1 Pa), CO2 (uint16, ppm), temperature
+        (int16, 0.01 degC), humidity (uint16, 0.01 %RH), crc8; a value that is
+        not available is stored as 0xFFFFFF (pressure), 0xFFFF (CO2, humidity)
+        or 0x8000 (temperature). A segment header (3 slots) starts with the
+        marker 0xFFFFFE in the pressure bytes and holds the version (2), the
+        sequence number of the sector, the session number, the interval, the
+        sensor mask, flags (bit 0: UTC valid), the logger clock of the next
+        record, the Unix time for that clock and a crc32. The record at
+        position n behind a header was taken at clock + n * interval. Sectors
+        of the earlier format are not recognised, so the log is empty at the
+        first start of this firmware.
+
+        Capacity: a sector with one header holds 406 records, a full ring at
+        most 390 * 406 = 158340. Every further segment header costs 3 records.
+        A new header is written for the first record after a reset (new
+        session); when the interval or the sensor selection changes or logging
+        is started again; when a record is not exactly one interval after the
+        one before (logging paused while a phone was connected, the sensor
+        work queue did not answer in time, the datalog work queue was late by
+        a whole interval); when the first
+        wall-clock time of a session arrives; when a sector is full; and after
+        erase. Records are taken on a fixed raster (start + n * interval), not
+        one interval after the last one was written. The log survives a reset.
+        When the ring is full, the oldest sector is erased and overwritten
+        without a warning, so 389 sectors remain: at least 157934 records with
+        one header per sector (derived from the code).
+
+        Time: the device has no real-time clock. The logger clock in the
+        headers runs with the uptime and, after a reset, continues one interval
+        after the last stored record (plus the uptime until the first record),
+        so a pause without power leaves no gap on the logger clock. Every reset
+        starts a new session. The first wall-clock time a session receives
+        (control.run, event_frame) is stored in a header - written at once,
+        even if no record follows - and dates all records of that session, also
+        those taken before the time arrived. Later times in the same session
+        are ignored.
+
+        Readout: datalog.data still sends int32 seconds relative to the
+        experiment start plus one float32 per mask bit; missing values are NaN.
+        Records of the running session are placed by the uptime and are exact.
+        Records of an earlier session that knew the wall-clock time are placed
+        at their real distance if the session that reads them out knows the
+        time as well; a pause without power is then visible as a gap. Records
+        of an earlier session that never got a time are placed directly before
+        the session that follows them (no gap, the real pause is unknown). The
+        same holds for all sessions if the reading client sends no time (1 byte
+        event): they follow each other without gaps. The maximum age of the
+        dump command refers to these times. There is no separator record
+        between sessions, and the number of records without a date cannot be
+        read out.
+
+        A dump only runs while control.run is started and datalog.data is
+        subscribed; otherwise it is aborted silently. Logging pauses while a
+        phone is connected.
+
+        Status: tested on one board with a debug build and the test fill
+        command (2026-11-11), numbers in docs/module/datalog.md. Not tested:
+        the time sent by the real phyphox app, power loss while writing, more
+        than three sessions, overflow of sequence or session number.
+
+        Motion sectors (app/src/datalog/motionlog_record.h, the same format as
+        firmware 1.2.0): a 48-byte header (marker "PIMU", version 1, sensors,
+        rate, ranges, sequence number, session, recording number, logger
+        clock of the first sample with 1/65536 s, flags FIRST / GAP, trim
+        value of the chip, measured period in ns, crc32), then raw int16
+        samples (acceleration x, y, z before angular rate x, y, z), 337 per
+        sector with both sensors, 674 with one. Two fields of the header are
+        programmed later into erased bytes, each with a crc8: the number of
+        samples, when the sector is closed, and the Unix time of the first
+        sample, as soon as a phone has sent the time. The header itself is
+        written only once the sample period has been measured; the samples go
+        in before it. A sector whose count is missing (reset during a
+        recording) is counted up to its first erased sample at start-up. The
+        ring may hold motion sectors only or environment sectors only: a
+        mode switch erases it.
+
+        Motion status: built, not yet tested on a board.
 
   device_settings:
     label: "Connection parameters and device name"
     characteristic: "cddf1022-30f7-4671-8b43-5e40ba53514a"
-    properties: [write, notify]
+    properties: [write]
+    description: >
+      Without a manual request the firmware chooses the connection parameters
+      itself: it asks for new ones about 5 s after a connection and about 1 s
+      after a sensor configuration write, 7.5 to 15 ms, 15 to 30 ms or 30 to
+      50 ms (the last with latency 9), supervision timeout 4 s, depending on
+      what the enabled sensors need. A write is rejected with ATT error 0x13
+      if the command is unknown or its values are not accepted.
     commands:
       - name: connection_parameters
         selector: {offset: 0, value: 0x01}
@@ -705,7 +870,10 @@ control:
           - {name: timeout,      offset: 4, type: uint8, unit: "10 ms"}
         notes: >
           Each parameter is a single byte, so the usable interval range is
-          limited to 0..255 units. Applied about 200 ms after the write.
+          limited to 0..255 units. Applied about 200 ms after the write and
+          kept until the connection ends (it replaces the automatic choice).
+          Rejected if interval_min is below 6 (7.5 ms), above interval_max, or
+          if timeout is below 10 (100 ms).
       - name: custom_name
         selector: {offset: 0, value: 0x02}
         fields:
@@ -714,8 +882,37 @@ control:
             type: uint32le
             description: "4 ASCII characters, least significant byte shown last"
         notes: >
-          Writes the name to UICR and immediately reboots the device, dropping
-          the connection. Persistent across firmware updates.
+          Needs at least 5 bytes. Stores the name with the settings (no
+          reboot, the connection stays). The name is used in the GAP device
+          name at once and in the advertising data from the next time
+          advertising starts (after the disconnect). Characters that are not
+          printable ASCII make the firmware ignore the write without an error.
+      - name: custom_name_text
+        selector: {offset: 0, value: 0x03}
+        fields:
+          - name: name
+            offset: 1
+            type: uint8
+            max_count: 8      # variable length: 0 to 8 elements of this type
+            description: "1 to 8 printable ASCII characters in normal order, starting at offset 1; no character restores the default name"
+        notes: >
+          Stores the name with the settings (no reboot, the connection stays);
+          timing as for command 0x02. More than 8 characters are rejected.
+          Characters that are not printable ASCII make the firmware ignore the
+          write without an error. Without a name of its own the fob uses a
+          name stored by firmware v1 (UICR), if there is one, else the one or
+          two letters and the number of its serial.
+
+  device_info:
+    label: "Protocol and firmware version"
+    characteristic: "cddf1021-30f7-4671-8b43-5e40ba53514a"
+    service: sensor_data
+    properties: [read]
+    description: >
+      8 bytes: uint8 protocol version (2), uint8 firmware major, uint8 firmware
+      minor, uint8 firmware patch level, uint32le number of live sensor
+      notifications dropped since the connection was established (no free
+      transmit slot).
 
   bthome:
     label: "BTHome v2 advertising"
@@ -723,6 +920,9 @@ control:
       Enabled through datalog command 0x04. After each datalog sample the fob
       switches its advertising payload to a BTHome v2 packet for 10 s so that
       receivers which never connect (e.g. Home Assistant) pick up the values.
+      No packet is sent for a sample in which no sensor delivered a value, and
+      none while a phone is connected or in the fast advertising window after
+      a disconnect.
     format: https://bthome.io/format/
     service_data_uuid16: "0xFCD2"
     device_info_byte: 0x40   # unencrypted, regular intervals, BTHome v2
@@ -733,9 +933,10 @@ control:
       - {id: 0x04, name: pressure,    type: uint24le, factor: 0.01, unit: hPa}
       - {id: 0x12, name: co2,         type: uint16le, factor: 1,    unit: ppm}
     notes: >
-      Only the sensors in the active datalog mask are included, in ascending
-      object id order. The device name is dropped from the advertising payload
-      for the duration of a burst.
+      Only the sensors that delivered a value in that sample are included, in
+      ascending object id order. During a burst the device name is in the scan
+      response instead of the advertising payload, and the SMP service UUID is
+      missing from it. The packet id counts up with every new sample.
 
   firmware_update:
     label: "Firmware update (FOTA)"
@@ -744,8 +945,19 @@ control:
     notes: >
       Standard mcumgr image upload. The image must be marked for test or
       confirmed before it is applied (plain "smpmgr upgrade" does neither).
-      From 1.1.2 on the firmware confirms itself once advertising runs, so a
-      tested image stays; older firmware reverts a tested image on reboot.
+      Only available in a build with bootloader; without it there is no SMP
+      service and its UUID is not advertised. An upload is refused with SMP
+      error busy while a measurement runs (checked for every chunk) and,
+      checked on the first chunk only, when the battery is below
+      CONFIG_PHYFOB_FOTA_MIN_BATTERY_MV (default 2440 mV; error bad state;
+      not checked as long as no battery value was measured). A new image
+      confirms itself once the state machine has left BOOT (Bluetooth runs)
+      and, with CONFIG_PHYFOB_FOTA_CONFIRM_NEEDS_SENSORS (default on), every
+      sensor answered at start; otherwise the bootloader returns to the
+      previous image at the next reset. Images are signed with ECDSA P-256.
+      v1 images are not accepted by v2 and vice versa, and a v1 board cannot
+      be updated to v2 over the air: the flash layout differs, one cable
+      flash is needed.
 
 # ---------------------------------------------------------------------------
 # How to actually run a measurement
@@ -765,8 +977,7 @@ workflows:
     pitfalls:
       - "Writing control.run = 0x01 before the sensor configs still works, but the time reference is then set before the sensors start."
       - "control.run = 0x01 is ignored unless the device is in the reset state; send 0x02 first when restarting within one connection."
-      - "On disconnect the firmware powers all sensors down and re-arms the reset state. From 1.1.4 on it also closes the notification gate; up to 1.1.3 a session left without 0x02 kept it open, so in the next connection the sensors sent as soon as they were configured, timestamped relative to the old start (e.g. t = 65 s)."
-      - "Up to 1.1.3 the first accelerometer sample after an LSM6DSR config write was often invalid (sensor settling, raw values up to full scale, e.g. 156.85 m/s² at 16 g). From 1.1.4 on the firmware drops the first two samples after switching the sensor on."
+      - "On disconnect the firmware powers all sensors down and re-arms the reset state. A config read then shows enable = 0."
 
   standalone_logging:
     description: Log without a phone present, then collect the data later.
@@ -777,18 +988,19 @@ workflows:
       - {action: disconnect, note: "logging only runs while no client is connected"}
       - {action: connect,    target: device, note: "later"}
       - {action: subscribe,  target: datalog.data}
-      - {action: write,      target: control.run, value: 0x01}
+      - {action: write,      target: control.run, value: 0x01,
+         note: "required: a readout is only sent while a measurement runs"}
       - {action: write,      target: datalog.config,
          note: "one 4-byte write: 0x02, 0x00, max age in minutes (uint16le)"}
       - {action: receive,    target: datalog.data,
          note: "parse records using the mask read back from datalog.config"}
     pitfalls:
       - "Read datalog.config first to learn the mask actually in use - it may have been restored from flash rather than set this session."
-      - "Starting with a different mask erases the existing log."
-      - "Since 1.2.0: starting environment logging while the fob is in motion mode erases the motion recordings; command 0x02 sends nothing in motion mode."
+      - "Starting environment logging while the fob is in motion mode erases the motion recordings; command 0x02 sends nothing in motion mode."
+      - "Earlier sessions are placed at their real distance only if the run control write carried the time (17 byte event frame, see control.run). With a 1 byte write all sessions follow each other without gaps."
+      - "Starting with a different mask keeps the log; the readout layout follows the mask set last, values a stored record lacks arrive as NaN and values outside that mask are not sent."
 
   motion_logging:
-    since: "1.2.0"
     description: Record acceleration / angular rate without a phone, read it out later.
     steps:
       - {action: connect,    target: device}
@@ -805,6 +1017,5 @@ workflows:
       - {action: receive,    target: datalog.data, note: "parse with motion_record, size from the sensors read back"}
     pitfalls:
       - "Arm again for every recording: a connect ends it, and a reset neither continues nor restarts it."
-      - "The gyroscope settles for ~40 ms after switching on; the firmware drops the first 80 ms when it is recorded."
+      - "The gyroscope settles for ~40 ms after switching on; the firmware drops the first 80 ms when it is recorded (also in live measurements)."
       - "While a motion recording is armed or running the live LSM6DSR measurement of the next connection works as usual; the recording ends at the connect."
-

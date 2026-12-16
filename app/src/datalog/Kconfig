@@ -1,0 +1,78 @@
+menu "Datalogger"
+
+config PHYFOB_DATALOG_INIT_PRIORITY
+	int "Init priority of the datalogger"
+	default 60
+	help
+	  After the settings (the logger configuration is one of them) and
+	  after the sensor work queue.
+
+config PHYFOB_DATALOG_STACK_SIZE
+	int "Stack size of the datalog work queue"
+	default 2048
+
+config PHYFOB_DATALOG_PRIORITY
+	int "Thread priority of the datalog work queue"
+	default 10
+	help
+	  Less urgent than the sensor work queue: a readout must not delay
+	  live data.
+
+config PHYFOB_DATALOG_TEST_FILL
+	bool "Datalog test command 0x7E: fill the log with synthetic records"
+	help
+	  Adds datalog command 0x7E, which writes the requested number of
+	  made-up records into the log within seconds. Only meant for testing
+	  the readout of a full log on the bench (overlays/datalog_test.conf).
+	  Never enable it in a release build.
+
+config PHYFOB_MOTIONLOG
+	bool "Motion datalogger (acceleration and angular rate)"
+	default y
+	depends on PHYFOB_SENSOR_LSM6DSR
+	select POLL
+	help
+	  Records the LSM6DSR at 12.5-208 Hz while no phone is connected
+	  (datalog commands 0x05 and 0x06). The samples go through the FIFO
+	  of the sensor and a message queue to the datalog work queue, which
+	  writes them into the same ring as the environment logger.
+
+if PHYFOB_MOTIONLOG
+
+config PHYFOB_MOTIONLOG_AUTOSTOP_MIN
+	int "Auto-stop of a motion recording [min]"
+	default 30
+	range 1 1440
+	help
+	  A recording ends this long after its first sample, unless a phone
+	  connects before. Limits the battery a forgotten recording costs.
+
+config PHYFOB_MOTIONLOG_WATERMARK
+	int "FIFO watermark in log mode [words]"
+	default 128
+	range 16 256
+	help
+	  One word is one sensor at one sample time. The FIFO holds 512
+	  words; what is above the watermark is the reserve for the time
+	  the datalog work queue erases a flash sector. At 208 Hz with both
+	  sensors 128 words are a readout every 0.3 s, with 0.9 s reserve.
+
+config PHYFOB_MOTIONLOG_BLOCKS
+	int "Blocks in the queue from the sensor to the datalogger"
+	default 4
+	range 2 16
+
+config PHYFOB_MOTIONLOG_BLOCK_SIZE
+	int "Bytes of samples per block"
+	default 252
+	range 12 252
+	help
+	  A multiple of 12 (one sample of both sensors).
+
+endif
+
+module = PHYFOB_DATALOG
+module-str = phyphox:mini datalogger
+source "subsys/logging/Kconfig.template.log_config"
+
+endmenu

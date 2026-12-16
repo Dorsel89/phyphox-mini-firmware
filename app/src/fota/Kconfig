@@ -1,0 +1,88 @@
+menuconfig PHYFOB_FOTA
+	bool "Firmware update over Bluetooth (MCUmgr/SMP)"
+	default y
+	depends on BOOTLOADER_MCUBOOT
+	select FLASH_MAP
+	select STREAM_FLASH
+	select IMG_MANAGER
+	select NET_BUF
+	select ZCBOR
+	select CRC
+	select REBOOT
+	select MCUMGR
+	select MCUMGR_TRANSPORT_BT
+	select MCUMGR_GRP_IMG
+	select MCUMGR_GRP_OS
+	select MCUMGR_MGMT_NOTIFICATION_HOOKS
+	select MCUMGR_GRP_IMG_UPLOAD_CHECK_HOOK
+	imply MCUMGR_GRP_OS_BOOTLOADER_INFO
+	imply MCUMGR_TRANSPORT_BT_REASSEMBLY
+	imply MCUMGR_TRANSPORT_BT_CONN_PARAM_CONTROL
+	help
+	  Adds the SMP service, through which a phone or PC uploads a new
+	  firmware image into the second slot, and the self test that confirms
+	  a new image after its first start. Only available in a build with
+	  the bootloader (west build --sysbuild).
+
+if PHYFOB_FOTA
+
+config PHYFOB_FOTA_INIT_PRIORITY
+	int "Init priority of the update module"
+	default 80
+	help
+	  Before Bluetooth (90): the upload check has to be registered before
+	  a client can connect.
+
+config PHYFOB_FOTA_CONFIRM_NEEDS_SENSORS
+	bool "Confirm a new image only if every sensor answered"
+	default y
+	help
+	  A new image is confirmed once Bluetooth runs. With this option it
+	  also needs all sensors to have answered at start-up; otherwise the
+	  bootloader returns to the previous image at the next reset.
+	  Drawback: a board with a broken or missing sensor can no longer
+	  keep any update.
+
+config PHYFOB_FOTA_TEST_NEVER_CONFIRM
+	bool "Test only: never confirm a new image"
+	help
+	  Builds an image that fails its self test on purpose, to try out the
+	  return to the previous image (overlays/fota_no_confirm.conf). Never
+	  ship such a build.
+
+config PHYFOB_FOTA_MIN_BATTERY_MV
+	int "Refuse an upload below this battery voltage [mV], 0 = never"
+	default 2440
+	help
+	  Erasing and writing flash loads the coin cell; with a nearly empty
+	  cell the board resets in the middle of the update. 2440 mV is where
+	  the CR2032 curve of the battery module reaches 6 %. The value is a
+	  first choice and has not been confirmed by measurements.
+
+# Erase the second slot sector by sector while the upload proceeds instead
+# of all 456 KB at once at its start: a shorter load peak for the coin cell.
+config IMG_ERASE_PROGRESSIVELY
+	default y
+
+# Buffers for update packets: 4 x 1230 bytes, the values the nRF Connect
+# SDK uses in its own Bluetooth update configuration
+# (nrf/samples/common/mcumgr_bt_ota_dfu/Kconfig). The SDK default without
+# that configuration is 4 x 2475 bytes, which leaves too little of the
+# 64 KB RAM. A client asks for the size before it sends (MCUmgr
+# parameters), so it must not be guessed on the other side.
+config MCUMGR_TRANSPORT_NETBUF_SIZE
+	default 1230
+
+config MCUMGR_GRP_OS_MCUMGR_PARAMS
+	default y
+
+# No pairing: every phyphox user can update their own board.
+choice MCUMGR_TRANSPORT_BT_PERM
+	default MCUMGR_TRANSPORT_BT_PERM_RW
+endchoice
+
+module = PHYFOB_FOTA
+module-str = phyphox:mini firmware update
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # PHYFOB_FOTA

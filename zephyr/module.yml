@@ -1,0 +1,10 @@
+# Makes this repository a Zephyr module: Zephyr then finds the board
+# (boards/), the out-of-tree drivers (drivers/) and their devicetree
+# bindings (dts/bindings/) without any extra command line options.
+name: phyphox-mini
+build:
+  cmake: zephyr
+  kconfig: zephyr/Kconfig
+  settings:
+    board_root: .
+    dts_root: .

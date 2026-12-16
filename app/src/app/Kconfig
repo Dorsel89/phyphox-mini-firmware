@@ -1,0 +1,30 @@
+menu "Application state machine"
+
+config PHYFOB_APP_INIT_PRIORITY
+	int "Init priority of the state machine"
+	default 10
+	help
+	  The state machine has to be ready before the modules that publish
+	  events (sensors, Bluetooth) start.
+
+config PHYFOB_SETTINGS_INIT_PRIORITY
+	int "Init priority of the settings loader"
+	default 20
+	help
+	  After the state machine, before every module that has settings.
+
+config PHYFOB_ADV_FAST_SECONDS
+	int "Duration of fast advertising after a disconnect [s]"
+	default 10
+	range 1 120
+
+config PHYFOB_BTHOME_BURST_SECONDS
+	int "Duration of a BTHome advertising burst [s]"
+	default 10
+	range 1 120
+
+module = PHYFOB_APP
+module-str = phyphox:mini application
+source "subsys/logging/Kconfig.template.log_config"
+
+endmenu

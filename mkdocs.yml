@@ -1,0 +1,87 @@
+site_name: phyphox:mini Firmware
+site_description: Dokumentation der Firmware v2 des phyphox:mini (nRF52832, Zephyr / nRF Connect SDK)
+repo_url: https://github.com/Dorsel89/phyphox-mini-firmware
+docs_dir: docs
+site_dir: site
+
+# Links auf Repository-Dateien (../app/...) werden zu GitHub-URLs, siehe Hook.
+hooks:
+  - tools/mkdocs_hooks.py
+extra:
+  repo_ref: main
+
+# docs/README.md beschreibt nur den Bau der Doku und gehört nicht zur Seite.
+exclude_docs: |
+  README.md
+  requirements.txt
+  Doxyfile
+
+theme:
+  name: material
+  language: de
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - search.highlight
+  palette:
+    - scheme: default
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/weather-night
+        name: Dunkles Design
+    - scheme: slate
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/weather-sunny
+        name: Helles Design
+
+plugins:
+  - search:
+      lang: de
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+# Die API-Referenz (Doxygen) liegt nach "doxygen docs/Doxyfile" in site/api/,
+# siehe docs/README.md. Sie gehört nicht zur MkDocs-Navigation.
+nav:
+  - Start: index.md
+  - Bauen und Flashen: bauen-und-flashen.md
+  - Firmware-Update: firmware-update.md
+  - Zephyr in 10 Minuten: zephyr-in-10-minuten.md
+  - Architektur:
+      - Überblick: architektur.md
+      - Events (zbus): events.md
+      - Zustandsautomat: zustandsautomat.md
+  - Module:
+      - BMP581: module/bmp581.md
+      - LSM6DSR: module/lsm6dsr.md
+      - HDC1080: module/hdc1080.md
+      - STCC4: module/stcc4.md
+      - Bluetooth: module/ble.md
+      - Datalogger: module/datalog.md
+      - Power: module/power.md
+      - FOTA: module/fota.md
+  - BLE-Schnittstelle: ble-schnittstelle.md
+  - Sensor hinzufügen: sensor-hinzufuegen.md
+  - Energie:
+      - Überblick: energie.md
+      - Messung v1 (Referenz): baseline/strom-v1.md
+  - Experimente: experimente.md
+  - Glossar: glossar.md

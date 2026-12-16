@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+
+identifier: phyfob/nrf52832
+name: phyphox:mini
+type: mcu
+arch: arm
+ram: 64
+flash: 512
+toolchain:
+  - zephyr
+  - gnuarmemb
+supported:
+  - ble
+  - gpio
+  - i2c
+  - spi
+  - adc
+vendor: phyphox

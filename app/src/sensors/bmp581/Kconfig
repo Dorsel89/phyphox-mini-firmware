@@ -1,0 +1,4 @@
+config PHYFOB_SENSOR_BMP581
+	bool "BMP581 pressure sensor"
+	default y
+	depends on DT_HAS_BOSCH_BMP581_ENABLED
