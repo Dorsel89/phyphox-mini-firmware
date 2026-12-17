@@ -156,7 +156,7 @@ Jeder Sensor hat im Ordner [tests/ble/](../tests/ble/) ein Skript (zum Beispiel 
 prüft. UUIDs und Byte-Layouts liest `tests/ble/minitest/spec.py` aus `phyfob-interface.yaml`; der neue Sensor muss also zuerst dort stehen. Ein neues Skript nach dem Muster der vorhandenen anlegen und in `test_config.py` die gültigen und ungültigen Config-Werte ergänzen. `run_all.py` fasst die Tests zusammen (siehe [tests/ble/README.md](../tests/ble/README.md)).
 
 !!! note "Noch offen"
-    Der Plan (Schritt G1) sieht Unit-Tests auf `native_sim` mit Twister vor (Config-Validierung je Sensor, Record-Packing).
+    Vorgesehen sind Unit-Tests auf `native_sim` mit Twister (Config-Validierung je Sensor, Record-Packing).
     In `tests/unit/` gibt es dafür die Test-Apps `sensor_config` und `datalog_record`. Wie man sie für das Board baut
     und laufen lässt, steht im Kopf von `tests/unit/build_for_board.sh` und `tests/unit/run_on_board.py`.
     Eine Anleitung, wie man Tests für einen neuen Sensor ergänzt, gibt es noch nicht.

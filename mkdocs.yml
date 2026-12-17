@@ -63,7 +63,9 @@ markdown_extensions:
 nav:
   - Start: index.md
   - Bauen und Flashen: bauen-und-flashen.md
-  - Firmware-Update: firmware-update.md
+  - Firmware-Update:
+      - Mit dem Smartphone: firmware-update-nrfconnect.md
+      - Alle Wege und Hintergrund: firmware-update.md
   - Zephyr in 10 Minuten: zephyr-in-10-minuten.md
   - Architektur:
       - Überblick: architektur.md

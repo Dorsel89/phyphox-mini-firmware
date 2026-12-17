@@ -66,8 +66,9 @@ Before switching a board from v1, read out its data logger: the v1 log is not re
 
 ## Updating over Bluetooth
 
-Upload `build_v2_fota/dfu_application.zip`, for example with `tools/fota_update.py` or the
-nRF Connect Device Manager app. See [docs/firmware-update.md](docs/firmware-update.md).
+Upload `build_v2_fota/dfu_application.zip` (in a release: `phyphox-mini-v<version>-dfu.zip`), for example
+with the app nRF Connect for Mobile ([step-by-step guide with screenshots, German](docs/firmware-update-nrfconnect.md)),
+the nRF Connect Device Manager app or `tools/fota_update.py`. Background: [docs/firmware-update.md](docs/firmware-update.md).
 
 ## Repository layout
 

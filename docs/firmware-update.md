@@ -7,6 +7,8 @@
     dieser Wege zum ersten Mal geht, sollte ein Board nehmen, das er notfalls per Kabel neu flashen kann.
 
 Diese Seite zeigt, wie man ein phyphox:mini, auf dem schon die Firmware v2 läuft, per Bluetooth aktualisiert.
+Eine bebilderte Kurzanleitung für Lehrkräfte (App nRF Connect for Mobile) steht unter
+[Firmware-Update per Smartphone](firmware-update-nrfconnect.md).
 Wie der Mechanismus dahinter funktioniert (MCUboot, Tausch der Slots, Selbsttest), steht in
 [FOTA](module/fota.md).
 

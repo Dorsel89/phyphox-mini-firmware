@@ -10,7 +10,7 @@ Das Modul misst die CO₂-Konzentration mit dem Sensirion STCC4 (I2C0, Adresse `
 an phyphox. Außerdem kann es eine erzwungene Nachkalibrierung (forced recalibration) auslösen. Beim Messen läuft der Sensor im Dauerbetrieb (ein Ergebnis je Sekunde). Für den Datalogger macht er Einzelmessungen und schläft dazwischen (Kommentar in `stcc4.c`).
 
 Für den Sensor gibt es einen eigenen Zephyr-Treiber im Repository (Binding `sensirion,stcc4`). Er ist ein
-Out-of-tree-Treiber, siehe Plan, Schritt C5.
+Out-of-tree-Treiber.
 
 ## Dateien
 
